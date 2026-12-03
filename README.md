@@ -1,6 +1,33 @@
 # ScanBridge
 
-ScanBridge is a planned Windows app for filing scanned prescription PDFs in WinRx. This repository is at the planning stage.
+ScanBridge is a standalone Windows desktop app for previewing scanned prescription batches before filing them in WinRx.
+
+Powered by [PharmAid](https://www.pharmaid.ca/). The logos and icons extracted from the supplied brand identity board are in the Assets folder.
+
+## Run the preview app
+
+Open `ScanBridge.exe` from the published Windows x64 folder. Keep the other published files beside the executable. The self-contained build includes the .NET runtime.
+
+1. Open **Settings** to choose the batch intake folder, review export folder, default scan layout, and polling interval. Select **Import PDFs**, or use **Open Incoming folder** and copy a batch PDF there. Automatic intake runs while the app is open. Use a unique filename per incoming batch.
+2. Select a batch and page to preview the scan. ScanBridge reads Code 39 and Code 128 labels, checks small rotations for tilted labels, and proposes groups. Duplex pairs follow the physical scan order. The optional blank-back check excludes nearly white reverse pages from proposed documents and preserves them in the archived original. Restore a page from the review screen if needed. First/last mode expects a matching label at both ends of each group and flags questionable boundaries.
+3. Review the pages, correct labels, regroup or exclude pages, and enter each proposed link as a location code and prescription number. Enter multiple links on separate lines for pages shared by prescriptions.
+4. Use **Export proposed PDF** to copy the selected document's original pages to the review folder. Several proposed links can refer to the same document. Mark the batch reviewed after confirming the proposed links. The queue, archived copies, review decisions, and audit history stay under `%LOCALAPPDATA%\ScanBridge`.
+
+This build uses the desktop session for intake. The WinRx PDF folder setting is reserved for live filing. Attachment registration, read-back verification, Windows service deployment, and a live scanner pilot remain implementation milestones.
+
+### Connect to a WinRx SQL Server
+
+Open **Settings → WinRx SQL connection** and enter the SQL Server instance, database (defaults to `winrxdata`), and SQL login. **Test connection** opens the selected database and runs `SELECT 1`. **Save & connect** stores settings only after that check succeeds. ScanBridge retains one profile per Windows user and protects it with Windows DPAPI. SQL Server must present a trusted certificate that matches the server name.
+
+**Check Rx in WinRx** uses the number inside an `R…A` barcode to count matches in `dbo.RX`. It shows the complete barcode and leaves location confirmation to staff.
+
+### Build from source
+
+With the .NET 10 SDK installed, run:
+
+```powershell
+dotnet publish -c Release -r win-x64 --self-contained -o artifacts/ScanBridge
+```
 
 ## Workflow
 

@@ -1,0 +1,622 @@
+namespace ScanBridge;
+
+internal sealed class ReviewWindow : Form
+{
+    private const string PharmAidWebsite = "https://www.pharmaid.ca/";
+    private static readonly Color Aubergine = Color.FromArgb(30, 22, 37);
+    private static readonly Color RichPlum = Color.FromArgb(73, 35, 79);
+    private static readonly Color OffWhite = Color.FromArgb(245, 240, 247);
+    private readonly QueueStore store;
+    private readonly string dataDirectory;
+    private readonly string settingsPath;
+    private ScanSettings settings;
+    private readonly System.Windows.Forms.Timer timer = new() { Interval = 2500 };
+    private readonly ListBox batches = new() { Dock = DockStyle.Fill };
+    private readonly ListBox pages = new() { Dock = DockStyle.Fill };
+    private readonly ListBox documents = new() { Dock = DockStyle.Fill };
+    private readonly ListBox audit = new() { Dock = DockStyle.Fill };
+    private readonly PictureBox preview = new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom,
+        BackColor = OffWhite };
+    private readonly Label status = new() { AutoSize = true, Padding = new Padding(8) };
+    private readonly TextBox details = new() { Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical };
+    private readonly ComboBox layout = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 140 };
+    private readonly Dictionary<string, (long Size, DateTime Modified)> seen = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (long Size, DateTime Modified)> imported = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<Button> actions = [];
+    private bool busy;
+    private long previewRevision;
+
+    private sealed record BatchChoice(Batch Batch)
+    {
+        public override string ToString() => $"#{Batch.Id}  {Batch.Name}  ·  {Batch.State}";
+    }
+
+    private sealed record PageChoice(Page Page)
+    {
+        public override string ToString() => $"Page {Page.Number}  ·  " + (Page.Exclusion is not null
+            ? $"Excluded: {Page.Exclusion}" : Page.Barcodes.Length == 0 ? "No label" : string.Join(", ", Page.Barcodes));
+    }
+
+    private sealed record DocumentChoice(Document Document)
+    {
+        public override string ToString() => $"Pages {string.Join(", ", Document.Pages)}  ·  " +
+            (Document.Destinations.Length > 0 ? Document.Destinations.ReplaceLineEndings(", ") :
+                Document.ProposedLabels.Length == 0 ? "No proposed link" : string.Join(", ", Document.ProposedLabels));
+    }
+
+    private Batch? Selected => (batches.SelectedItem as BatchChoice)?.Batch;
+
+    public ReviewWindow(QueueStore store)
+    {
+        this.store = store;
+        dataDirectory = Path.GetDirectoryName(store.Incoming)!;
+        settingsPath = Path.Combine(dataDirectory, "scan-settings.json");
+        settings = ScanSettings.Load(settingsPath, store.Incoming);
+        timer.Interval = settings.PollSeconds * 1000;
+        Text = "ScanBridge — Filing Preview";
+        Font = new Font("Segoe UI", 10);
+        Size = new Size(1250, 820);
+        MinimumSize = new Size(1000, 670);
+        StartPosition = FormStartPosition.CenterScreen;
+        BackColor = OffWhite;
+        using (var iconStream = OpenBrandAsset("ScanBridge.PharmAidIcon"))
+        using (var embeddedIcon = new Icon(iconStream))
+            Icon = (Icon)embeddedIcon.Clone();
+        var windowIcon = Icon;
+        Disposed += (_, _) => windowIcon.Dispose();
+
+        var heading = CreateHeader();
+        var toolbar = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Padding = new Padding(5) };
+        layout.Items.AddRange(["Simplex", "Duplex", "First / last labels", "Manual"]);
+        layout.SelectedIndex = (int)settings.Layout;
+        toolbar.Controls.Add(new Label { Text = "Scan layout", AutoSize = true, Margin = new Padding(4, 8, 4, 0) });
+        toolbar.Controls.Add(layout);
+        toolbar.Controls.Add(Button("Import PDFs", Import));
+        toolbar.Controls.Add(Button("Open Incoming folder", () => Run(() =>
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(settings.Incoming) { UseShellExecute = true });
+        })));
+        toolbar.Controls.Add(ReviewButton("Retry failed scan", Retry));
+        toolbar.Controls.Add(Button("Settings…", () => Run(OpenSettings)));
+
+        var left = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4 };
+        left.RowStyles.Add(new RowStyle(SizeType.Percent, 32));
+        left.RowStyles.Add(new RowStyle(SizeType.Percent, 27));
+        left.RowStyles.Add(new RowStyle(SizeType.Percent, 22));
+        left.RowStyles.Add(new RowStyle(SizeType.Percent, 19));
+        left.Controls.Add(Section("Batch queue", batches), 0, 0);
+        left.Controls.Add(Section("Scanned pages", pages), 0, 1);
+        left.Controls.Add(Section("Proposed documents", documents), 0, 2);
+        left.Controls.Add(Section("Review notes", details), 0, 3);
+
+        var reviewActions = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Fill, MaximumSize = new Size(610, 0) };
+        reviewActions.Controls.Add(ReviewButton("Correct labels", Correct));
+        reviewActions.Controls.Add(ReviewButton("Exclude / restore", Exclude));
+        reviewActions.Controls.Add(ReviewButton("Regroup pages", Regroup));
+        reviewActions.Controls.Add(ReviewButton("Edit proposed links", EditLinks));
+        reviewActions.Controls.Add(ReviewButton("Mark reviewed", MarkReviewed));
+        reviewActions.Controls.Add(ReviewButton("Export proposed PDF", ExportDocument));
+        reviewActions.Controls.Add(ReviewButton("Check Rx in WinRx", async () => await CheckPrescriptions()));
+
+        var right = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+        right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        right.RowStyles.Add(new RowStyle(SizeType.Percent, 80));
+        right.RowStyles.Add(new RowStyle(SizeType.Percent, 20));
+        right.Controls.Add(reviewActions, 0, 0);
+        right.Controls.Add(preview, 0, 1);
+        right.Controls.Add(Section("Audit history", audit), 0, 2);
+
+        var content = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
+        content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34));
+        content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 66));
+        content.Controls.Add(left, 0, 0);
+        content.Controls.Add(right, 1, 0);
+
+        var shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(12) };
+        shell.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        shell.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        shell.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        shell.Controls.Add(heading, 0, 0);
+        shell.Controls.Add(toolbar, 0, 1);
+        shell.Controls.Add(content, 0, 2);
+        shell.Controls.Add(status, 0, 3);
+        Controls.Add(shell);
+
+        batches.SelectedIndexChanged += (_, _) => ShowBatch();
+        pages.SelectedIndexChanged += async (_, _) => await ShowPage();
+        timer.Tick += async (_, _) => await ProcessQueue();
+        Shown += async (_, _) => await ProcessQueue();
+        FormClosing += (_, e) =>
+        {
+            if (busy)
+            {
+                e.Cancel = true;
+                status.Text = "Wait for the current import or scan to finish before closing.";
+                return;
+            }
+            timer.Dispose();
+            preview.Image?.Dispose();
+        };
+        status.Text = $"Watching {settings.Incoming}";
+        Reload();
+        ShowBatch();
+        timer.Start();
+    }
+
+    private void OpenSettings()
+    {
+        if (busy)
+        {
+            status.Text = "Wait for the current scan to finish before changing settings.";
+            return;
+        }
+
+        timer.Stop();
+        try
+        {
+            using var dialog = new SettingsWindow(settings with { Layout = (Layout)layout.SelectedIndex },
+                settingsPath, dataDirectory);
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+                return;
+            if (!string.Equals(settings.Incoming, dialog.Settings.Incoming, StringComparison.OrdinalIgnoreCase))
+            {
+                seen.Clear();
+                imported.Clear();
+            }
+            settings = dialog.Settings;
+            layout.SelectedIndex = (int)settings.Layout;
+            timer.Interval = settings.PollSeconds * 1000;
+            status.Text = $"Watching {settings.Incoming}";
+        }
+        finally { timer.Start(); }
+    }
+
+    private Control CreateHeader()
+    {
+        var title = new Label
+        {
+            Text = "ScanBridge  /  Filing preview",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Font = new Font("Segoe UI Semibold", 22),
+            ForeColor = Aubergine,
+            Margin = new Padding(8, 0, 0, 0)
+        };
+
+        var attribution = new Label { Text = "Powered by PharmAid", AutoSize = true, ForeColor = Aubergine };
+        var website = new LinkLabel
+        {
+            Text = "www.pharmaid.ca",
+            AutoSize = true,
+            LinkColor = RichPlum,
+            ActiveLinkColor = Aubergine,
+            AccessibleName = "Visit the PharmAid website"
+        };
+        website.LinkClicked += (_, _) => Run(() =>
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(PharmAidWebsite)
+            {
+                UseShellExecute = true
+            }));
+        var credits = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            Anchor = AnchorStyles.Right,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            Margin = new Padding(8, 0, 8, 0)
+        };
+        credits.Controls.AddRange([attribution, website]);
+
+        using var logoStream = OpenBrandAsset("ScanBridge.PharmAidLogo");
+        using var embeddedLogo = Image.FromStream(logoStream);
+        var logoImage = new Bitmap(embeddedLogo);
+        var logo = new PictureBox
+        {
+            Image = logoImage,
+            Size = new Size(165, 53),
+            SizeMode = PictureBoxSizeMode.Zoom,
+            Anchor = AnchorStyles.Right,
+            AccessibleName = "PharmAid logo",
+            Margin = new Padding(0, 3, 8, 3)
+        };
+        logo.Disposed += (_, _) => logoImage.Dispose();
+
+        var header = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1 };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        header.Controls.Add(title, 0, 0);
+        header.Controls.Add(credits, 1, 0);
+        header.Controls.Add(logo, 2, 0);
+        return header;
+    }
+
+    private static Stream OpenBrandAsset(string name) =>
+        typeof(ReviewWindow).Assembly.GetManifestResourceStream(name)
+            ?? throw new InvalidOperationException($"Missing application resource {name}.");
+
+    private static GroupBox Section(string name, Control control)
+    {
+        var box = new GroupBox { Text = name, Dock = DockStyle.Fill, Padding = new Padding(8) };
+        box.Controls.Add(control);
+        return box;
+    }
+
+    private static Button Button(string label, Action click)
+    {
+        var button = new Button { Text = label, AutoSize = true, Padding = new Padding(4, 1, 4, 1) };
+        button.Click += (_, _) => click();
+        return button;
+    }
+
+    private Button ReviewButton(string label, Action click)
+    {
+        var button = Button(label, () => Run(click));
+        actions.Add(button);
+        return button;
+    }
+
+    private void Run(Action action)
+    {
+        try { action(); }
+        catch (Exception error) { MessageBox.Show(this, error.Message, "ScanBridge"); }
+    }
+
+    private async void Import()
+    {
+        if (busy)
+            return;
+        using var dialog = new OpenFileDialog { Filter = "PDF documents|*.pdf", Multiselect = true };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+            return;
+        await ProcessQueue(dialog.FileNames);
+    }
+
+    private async Task ProcessQueue(string[]? manual = null)
+    {
+        if (busy)
+            return;
+        busy = true;
+        var scanLayout = (Layout)layout.SelectedIndex;
+        var failures = new List<string>();
+        try
+        {
+            var changed = await Task.Run(() =>
+            {
+                var paths = manual ?? IncomingFiles();
+                foreach (var path in paths)
+                {
+                    try
+                    {
+                        store.Import(path);
+                        if (manual is null)
+                            imported[path] = seen[path];
+                    }
+                    catch (IOException error) when (manual is null &&
+                        (error.HResult & 0xffff) is 32 or 33) { }
+                    catch (Exception error) { failures.Add($"{Path.GetFileName(path)}: {error.Message}"); }
+                }
+
+                var processed = false;
+                foreach (var batch in store.Batches().Where(batch => batch.State == "Queued").Reverse())
+                {
+                    Review review;
+                    try { review = PdfScanner.Scan(store.Original(batch.Hash), scanLayout, settings.OmitBlankBacks); }
+                    catch (Exception error)
+                    {
+                        store.Save(batch, "Scan failed", null, "Scan failed", error.Message);
+                        processed = true;
+                        continue;
+                    }
+
+                    var blankBacks = review.Pages.Count(page => page.Exclusion == PdfScanner.BlankBackReason);
+                    var action = $"Scanned using {scanLayout} layout";
+                    if (blankBacks > 0)
+                        action += $"; omitted {blankBacks} blank duplex backs";
+                    store.Save(batch, "Needs review", review, action);
+                    processed = true;
+                }
+
+                return paths.Length > 0 || processed;
+            });
+            if (changed)
+                Reload();
+            if (failures.Count > 0)
+                status.Text = string.Join("  •  ", failures);
+            else if (changed && manual is not null)
+                status.Text = "Import complete. Select a batch to review its results.";
+        }
+        catch (Exception error)
+        {
+            status.Text = error.Message;
+        }
+        finally { busy = false; }
+    }
+
+    private string[] IncomingFiles()
+    {
+        var files = Directory.EnumerateFiles(settings.Incoming, "*.pdf").ToArray();
+        var present = new HashSet<string>(files, StringComparer.OrdinalIgnoreCase);
+        foreach (var path in seen.Keys.Where(path => !present.Contains(path)).ToArray())
+        {
+            seen.Remove(path);
+            imported.Remove(path);
+        }
+        var ready = new List<string>();
+        foreach (var path in files)
+        {
+            var file = new FileInfo(path);
+            if (!file.Exists)
+                continue;
+            var signature = (file.Length, file.LastWriteTimeUtc);
+            if (seen.TryGetValue(path, out var previous) && previous == signature &&
+                (!imported.TryGetValue(path, out var copied) || copied != signature))
+                ready.Add(path);
+            seen[path] = signature;
+        }
+        return ready.ToArray();
+    }
+
+    private void Reload(long? id = null)
+    {
+        id ??= Selected?.Id;
+        var all = store.Batches();
+        if (batches.Items.Cast<BatchChoice>().Select(item => (item.Batch.Id, item.Batch.Revision))
+            .SequenceEqual(all.Select(batch => (batch.Id, batch.Revision))))
+            return;
+        batches.DataSource = all.Select(batch => new BatchChoice(batch)).ToList();
+        var match = all.FindIndex(batch => batch.Id == id);
+        if (match >= 0)
+            batches.SelectedIndex = match;
+        ShowBatch();
+    }
+
+    private void ShowBatch()
+    {
+        var batch = Selected;
+        var review = batch?.Review;
+        pages.DataSource = review?.Pages.Select(page => new PageChoice(page)).ToList();
+        documents.DataSource = review?.Documents.Select(document => new DocumentChoice(document)).ToList();
+        audit.DataSource = batch is null ? null : store.History(batch.Id).Select(entry => $"{entry.Time}  {entry.Action}").ToList();
+        details.Text = batch?.Error ?? (review is null ? "" : review.Issues.Length == 0
+            ? "No automatic grouping issues. Confirm the pages and proposed links."
+            : string.Join(Environment.NewLine, review.Issues));
+        actions[0].Enabled = batch?.State == "Scan failed";
+        foreach (var button in actions.Skip(1))
+            button.Enabled = review is not null;
+        if (review is null)
+            ClearPreview();
+    }
+
+    private void ClearPreview()
+    {
+        previewRevision++;
+        var old = preview.Image;
+        preview.Image = null;
+        old?.Dispose();
+    }
+
+    private async Task ShowPage()
+    {
+        ClearPreview();
+        if (Selected is not { } batch || pages.SelectedItem is not PageChoice choice)
+            return;
+        var revision = previewRevision;
+        try
+        {
+            var rendered = await Task.Run(() => PdfScanner.Preview(store.Original(batch.Hash), choice.Page.Number));
+            if (revision != previewRevision || IsDisposed || Disposing)
+                rendered.Dispose();
+            else
+                preview.Image = rendered;
+        }
+        catch (Exception error)
+        {
+            if (revision == previewRevision)
+                status.Text = $"Preview failed: {error.Message}";
+        }
+    }
+
+    private void Retry()
+    {
+        if (Selected is not { State: "Scan failed" } batch)
+            return;
+        store.Save(batch, "Queued", null, "Queued a scan retry");
+        Reload(batch.Id);
+    }
+
+    private void Save(Batch batch, Review review, string action, string state = "Needs review")
+    {
+        store.Save(batch, state, review, action);
+        Reload(batch.Id);
+    }
+
+    private static Document BuildDocument(int[] numbers, Page[] source, Document? existing = null) =>
+        new(numbers, numbers.SelectMany(number => source[number - 1].Barcodes).Distinct().ToArray(), existing?.Destinations ?? "");
+
+    private void Correct()
+    {
+        if (Selected is not { Review: { } review } batch || pages.SelectedItem is not PageChoice choice)
+            return;
+        var page = choice.Page;
+        var value = Prompt("Correct labels", "Enter one barcode label per line.", string.Join(Environment.NewLine, page.Barcodes));
+        if (value is null)
+            return;
+        var updated = review.Pages.Select(item => item.Number == page.Number ? item with { Barcodes = Lines(value) } : item).ToArray();
+        var docs = review.Documents.Select(document => BuildDocument(document.Pages, updated, document)).ToArray();
+        Save(batch, UpdateReview(review, updated, docs), $"Corrected labels on page {page.Number}");
+    }
+
+    private void Exclude()
+    {
+        if (Selected is not { Review: { } review } batch || pages.SelectedItem is not PageChoice choice)
+            return;
+        var page = choice.Page;
+        var reason = page.Exclusion is null ? Prompt("Exclude page", "Record the reason for excluding this page.", "") : null;
+        if (page.Exclusion is null && string.IsNullOrWhiteSpace(reason))
+            return;
+        var updated = review.Pages.Select(item => item.Number == page.Number ? item with { Exclusion = reason?.Trim() } : item).ToArray();
+        var docs = new List<Document>();
+        foreach (var document in review.Documents)
+        {
+            var numbers = document.Pages.Where(number => number != page.Number).ToArray();
+            if (numbers.Length > 0)
+                docs.Add(BuildDocument(numbers, updated, document));
+        }
+        if (page.Exclusion is not null)
+            docs.Add(BuildDocument([page.Number], updated));
+        Save(batch, UpdateReview(review, updated, docs.ToArray()),
+            reason is null ? $"Restored page {page.Number}" : $"Excluded page {page.Number}: {reason.Trim()}");
+    }
+
+    private void Regroup()
+    {
+        if (Selected is not { Review: { } review } batch)
+            return;
+        var value = Prompt("Regroup pages", "Enter one document per line. Use commas between page numbers in scan order.",
+            string.Join(Environment.NewLine, review.Documents.Select(document => string.Join(", ", document.Pages))));
+        if (value is null)
+            return;
+        var groups = Lines(value, distinct: false).Select(line => line.Split(',').Select(token =>
+            int.TryParse(token, out var number) ? number : 0).ToArray()).ToArray();
+        var expected = review.Pages.Where(page => page.Exclusion is null).Select(page => page.Number);
+        if (!groups.SelectMany(group => group).Order().SequenceEqual(expected))
+            throw new InvalidOperationException("Include each active page exactly once. Leave excluded pages out.");
+
+        var docs = groups.Select(numbers => BuildDocument(numbers, review.Pages,
+            review.Documents.FirstOrDefault(document => document.Pages.SequenceEqual(numbers)))).ToArray();
+        Save(batch, UpdateReview(review, review.Pages, docs, regrouped: true), "Saved manual page grouping");
+    }
+
+    private void EditLinks()
+    {
+        if (Selected is not { Review: { } review } batch || documents.SelectedItem is not DocumentChoice choice)
+            return;
+        var document = choice.Document;
+        var value = Prompt("Edit proposed links",
+            "Enter one proposed link per line as location code, prescription number. Links are for review only.", document.Destinations);
+        if (value is null)
+            return;
+        var links = Lines(value).Select(line => line.Split(',', StringSplitOptions.TrimEntries)).ToArray();
+        if (links.Any(link => link.Length != 2 || link.Any(string.IsNullOrWhiteSpace)))
+            throw new InvalidOperationException("Enter each link as location code, prescription number.");
+        var edited = document with { Destinations = string.Join(Environment.NewLine, links.Select(link => string.Join(", ", link)).Distinct()) };
+        var docs = review.Documents.Select(item => ReferenceEquals(item, document) ? edited : item).ToArray();
+        Save(batch, UpdateReview(review, review.Pages, docs), $"Edited proposed links for pages {string.Join(", ", document.Pages)}");
+    }
+
+    private static Review UpdateReview(Review review, Page[] source, Document[] docs, bool regrouped = false)
+    {
+        var issues = regrouped ? new List<string>() : review.Issues.Where(issue =>
+            !issue.EndsWith("have no readable label.") && !issue.EndsWith("have multiple labels. Confirm the intended links.")).ToList();
+        foreach (var document in docs)
+        {
+            var numbers = string.Join(", ", document.Pages);
+            if (document.ProposedLabels.Length == 0 && document.Destinations.Length == 0)
+                issues.Add($"Pages {numbers} have no readable label.");
+            if (document.ProposedLabels.Length > 1 && document.Destinations.Length == 0)
+                issues.Add($"Pages {numbers} have multiple labels. Confirm the intended links.");
+        }
+        return new Review(source, docs, issues.ToArray());
+    }
+
+    private void MarkReviewed()
+    {
+        if (Selected is not { Review: { } review, State: "Needs review" } batch)
+            return;
+        if (review.Documents.Any(document => document.Destinations.Length == 0))
+            throw new InvalidOperationException("Enter the proposed location and prescription number for each active document before marking the batch reviewed.");
+        Save(batch, review, "Marked preview reviewed", "Reviewed");
+    }
+
+    private void ExportDocument()
+    {
+        if (Selected is not { } batch || documents.SelectedItem is not DocumentChoice { Document: var document })
+            return;
+
+        var folder = Path.GetFullPath(settings.ReviewFolder);
+        if (!string.IsNullOrWhiteSpace(settings.WinRxPdfFolder))
+        {
+            var relativeToWinRx = Path.GetRelativePath(settings.WinRxPdfFolder, folder);
+            if (relativeToWinRx == "." ||
+                (!Path.IsPathRooted(relativeToWinRx) && relativeToWinRx != ".." &&
+                !relativeToWinRx.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal)))
+                throw new InvalidOperationException("Choose a review export folder outside the WinRx PDF folder.");
+        }
+        Directory.CreateDirectory(folder);
+        var filename = $"ScanBridge_{batch.Id:D7}_R{batch.Revision}_P{document.Pages[0]:D3}.pdf";
+        var path = Path.Combine(folder, filename);
+        if (File.Exists(path))
+        {
+            status.Text = $"Already exported to {path}";
+            return;
+        }
+        PdfScanner.Export(store.Original(batch.Hash), document.Pages, path);
+        status.Text = $"Exported {path}";
+    }
+
+    private async Task CheckPrescriptions()
+    {
+        if (documents.SelectedItem is not DocumentChoice { Document: var document })
+            return;
+        if (document.ProposedLabels.Length == 0)
+        {
+            status.Text = "Select a document with at least one barcode.";
+            return;
+        }
+
+        status.Text = "Checking prescription numbers in WinRx…";
+        try
+        {
+            var profile = WinRxSqlSettings.Load(Path.Combine(dataDirectory, "winrx-sql.dat"));
+            if (profile is null)
+            {
+                status.Text = "Save a connection in Settings → WinRx SQL connection first.";
+                return;
+            }
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var results = await profile.CheckPrescriptionsAsync(document.ProposedLabels, timeout.Token);
+            if (!IsDisposed)
+            {
+                status.Text = "Read-only WinRx check complete.";
+                MessageBox.Show(this, string.Join(Environment.NewLine, results), "WinRx prescription check");
+            }
+        }
+        catch (Exception error)
+        {
+            if (!IsDisposed)
+            {
+                status.Text = error is Microsoft.Data.SqlClient.SqlException sql
+                    ? $"WinRx lookup failed (SQL error {sql.Number}). Check the connection and read permissions for dbo.RX."
+                    : "WinRx lookup could not complete. Check the saved connection settings.";
+            }
+        }
+    }
+
+    private static string[] Lines(string value, bool distinct = true)
+    {
+        var lines = value.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        return distinct ? lines.Distinct().ToArray() : lines;
+    }
+
+    private string? Prompt(string title, string instruction, string initial)
+    {
+        using var dialog = new Form { Text = title, StartPosition = FormStartPosition.CenterParent,
+            ClientSize = new Size(545, 320), MinimizeBox = false, MaximizeBox = false, Font = Font };
+        var text = new TextBox { Text = initial, Multiline = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill };
+        var label = new Label { Text = instruction, Height = 48, Dock = DockStyle.Top };
+        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 42, FlowDirection = FlowDirection.RightToLeft };
+        var save = new Button { Text = "Save", DialogResult = DialogResult.OK, AutoSize = true };
+        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
+        buttons.Controls.AddRange([save, cancel]);
+        dialog.Controls.Add(text);
+        dialog.Controls.Add(label);
+        dialog.Controls.Add(buttons);
+        dialog.AcceptButton = save;
+        dialog.CancelButton = cancel;
+        dialog.ActiveControl = text;
+        return dialog.ShowDialog(this) == DialogResult.OK ? text.Text : null;
+    }
+}

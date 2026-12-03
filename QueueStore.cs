@@ -1,0 +1,216 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+
+namespace ScanBridge;
+
+internal enum Layout { Simplex, Duplex, FirstAndLast, Manual }
+
+internal sealed record Page(int Number, string[] Barcodes, string? Exclusion = null);
+internal sealed record Document(int[] Pages, string[] ProposedLabels, string Destinations = "");
+internal sealed record Review(Page[] Pages, Document[] Documents, string[] Issues)
+{
+    public static Review Group(Page[] pages, Layout layout)
+    {
+        var documents = new List<Document>();
+        var issues = new List<string>();
+        var group = new List<Page>();
+        var active = pages.Where(page => page.Exclusion is null).ToArray();
+
+        void Finish()
+        {
+            if (group.Count == 0)
+                return;
+
+            var labels = group.SelectMany(page => page.Barcodes).Distinct().ToArray();
+            var numbers = group.Select(page => page.Number).ToArray();
+            documents.Add(new Document(numbers, labels));
+            if (labels.Length == 0)
+                issues.Add($"Pages {string.Join(", ", numbers)} have no readable label.");
+            if (labels.Length > 1)
+                issues.Add($"Pages {string.Join(", ", numbers)} have multiple labels. Confirm the intended links.");
+            group.Clear();
+        }
+
+        // Preserve physical page boundaries when staff exclude pages.
+        foreach (var page in pages)
+        {
+            if (page.Exclusion is null)
+                group.Add(page);
+
+            switch (layout)
+            {
+                case Layout.Simplex:
+                    Finish();
+                    break;
+                case Layout.Duplex when page.Number % 2 == 0:
+                    Finish();
+                    break;
+                case Layout.FirstAndLast when page.Barcodes.Length > 0 && page.Exclusion is null && group.Count > 1:
+                    if (group[0].Barcodes.Length == 0 ||
+                        !group[0].Barcodes.Intersect(page.Barcodes).Any())
+                    {
+                        issues.Add($"Pages {group[0].Number}–{page.Number} lack matching boundary labels. Review the grouping.");
+                    }
+                    Finish();
+                    break;
+            }
+        }
+
+        if (layout is Layout.Duplex && pages.Length % 2 != 0)
+            issues.Add("The duplex batch has an unpaired final page.");
+        if (layout is Layout.FirstAndLast && group.Count > 0)
+            issues.Add("The final group lacks a closing label. Confirm its page boundaries.");
+        if (layout is Layout.Manual && active.Length > 0)
+            issues.Add("Review the proposed page order and split documents as needed.");
+        Finish();
+        return new Review(pages, documents.ToArray(), issues.ToArray());
+    }
+}
+
+internal sealed record Batch(long Id, string Name, string Hash, string State, string? Error, Review? Review, int Revision);
+internal sealed record AuditEntry(string Time, string Action);
+
+internal sealed class QueueStore
+{
+    private readonly string originals;
+    private readonly string connectionString;
+    public string Incoming { get; }
+
+    public QueueStore(string root)
+    {
+        Incoming = Directory.CreateDirectory(Path.Combine(root, "Incoming")).FullName;
+        originals = Directory.CreateDirectory(Path.Combine(root, "Originals")).FullName;
+        connectionString = new SqliteConnectionStringBuilder { DataSource = Path.Combine(root, "queue.db") }.ToString();
+
+        using var db = Open();
+        Execute(db, null, """
+            CREATE TABLE IF NOT EXISTS batches (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                hash TEXT NOT NULL UNIQUE,
+                state TEXT NOT NULL DEFAULT 'Queued',
+                error TEXT,
+                review TEXT,
+                revision INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS audit (
+                id INTEGER PRIMARY KEY,
+                batch INTEGER NOT NULL,
+                time TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                action TEXT NOT NULL,
+                FOREIGN KEY(batch) REFERENCES batches(id)
+            );
+            """);
+    }
+
+    private SqliteConnection Open()
+    {
+        var db = new SqliteConnection(connectionString);
+        db.Open();
+        return db;
+    }
+
+    private static SqliteCommand Command(SqliteConnection db, SqliteTransaction? transaction,
+        string sql, params (string Key, object? Value)[] values)
+    {
+        var command = db.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        foreach (var (key, value) in values)
+            command.Parameters.AddWithValue(key, value ?? DBNull.Value);
+        return command;
+    }
+
+    private static int Execute(SqliteConnection db, SqliteTransaction? transaction,
+        string sql, params (string Key, object? Value)[] values)
+    {
+        using var command = Command(db, transaction, sql, values);
+        return command.ExecuteNonQuery();
+    }
+
+    public string Original(string hash) => Path.Combine(originals, hash + ".pdf");
+
+    public void Import(string path)
+    {
+        // Allow other readers, but refuse access while a scanner still has the file open for writing.
+        using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var hash = Convert.ToHexString(SHA256.HashData(source));
+        var original = Original(hash);
+        if (!File.Exists(original))
+        {
+            var staging = original + ".partial";
+            source.Position = 0;
+            using (var copy = File.Create(staging))
+            {
+                source.CopyTo(copy);
+                copy.Flush(flushToDisk: true);
+            }
+            File.Move(staging, original);
+        }
+
+        using var db = Open();
+        using var transaction = db.BeginTransaction();
+        using var insert = Command(db, transaction, """
+            INSERT INTO batches(name, hash) VALUES ($name, $hash)
+            ON CONFLICT(hash) DO NOTHING RETURNING id
+            """, ("$name", Path.GetFileName(path)), ("$hash", hash));
+        if (insert.ExecuteScalar() is long id)
+            Record(db, transaction, id, "Archived original and queued batch");
+        transaction.Commit();
+    }
+
+    public List<Batch> Batches()
+    {
+        using var db = Open();
+        using var command = Command(db, null,
+            "SELECT id, name, hash, state, error, review, revision FROM batches ORDER BY id DESC");
+        using var reader = command.ExecuteReader();
+        var result = new List<Batch>();
+        while (reader.Read())
+        {
+            result.Add(new Batch(reader.GetInt64(0), reader.GetString(1), reader.GetString(2),
+                reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4),
+                reader.IsDBNull(5) ? null : JsonSerializer.Deserialize<Review>(reader.GetString(5)),
+                reader.GetInt32(6)));
+        }
+        return result;
+    }
+
+    public void Save(Batch batch, string state, Review? review, string action, string? error = null)
+    {
+        using var db = Open();
+        using var transaction = db.BeginTransaction();
+        var changed = Execute(db, transaction, """
+            UPDATE batches SET state = $state, review = $review, error = $error, revision = revision + 1
+            WHERE id = $id AND revision = $revision
+            """, ("$state", state), ("$review", review is null ? null : JsonSerializer.Serialize(review)),
+            ("$error", error), ("$id", batch.Id), ("$revision", batch.Revision));
+        if (changed != 1)
+            throw new InvalidOperationException("This batch changed. Reload it before making another edit.");
+
+        Record(db, transaction, batch.Id, action);
+        transaction.Commit();
+    }
+
+    private static void Record(SqliteConnection db, SqliteTransaction transaction, long id, string action)
+    {
+        Execute(db, transaction, "INSERT INTO audit(batch,time,actor,action) VALUES($id,$time,$actor,$action)",
+            ("$id", id), ("$time", DateTimeOffset.UtcNow.ToString("O")),
+            ("$actor", Environment.UserName), ("$action", action));
+    }
+
+    public List<AuditEntry> History(long id)
+    {
+        using var db = Open();
+        using var command = Command(db, null, "SELECT time, actor, action FROM audit WHERE batch=$id ORDER BY audit.id",
+            ("$id", id));
+        using var reader = command.ExecuteReader();
+        var result = new List<AuditEntry>();
+        while (reader.Read())
+            result.Add(new AuditEntry(DateTimeOffset.Parse(reader.GetString(0)).ToLocalTime().ToString("g"),
+                $"{reader.GetString(1)} • {reader.GetString(2)}"));
+        return result;
+    }
+}

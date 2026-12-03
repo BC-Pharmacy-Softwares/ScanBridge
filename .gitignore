@@ -1,0 +1,7 @@
+.sdk/
+.dotnet-install.ps1
+.nuget/
+.dotnet-home/
+bin/
+obj/
+artifacts/
