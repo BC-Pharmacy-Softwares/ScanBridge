@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 
 namespace ScanBridge;
@@ -7,7 +8,39 @@ namespace ScanBridge;
 internal enum Layout { Simplex, Duplex, FirstAndLast, Manual }
 
 internal sealed record Page(int Number, string[] Barcodes, string? Exclusion = null);
-internal sealed record Document(int[] Pages, string[] ProposedLabels, string Destinations = "");
+internal sealed record PatientDocumentLink(string Type, string Phn)
+{
+    public static PatientDocumentLink? Parse(string label)
+    {
+        var payload = Document.LabelPayload(label);
+        if (payload.Length != 14 || !payload[..4].All(char.IsAsciiLetterUpper) ||
+            !payload[4..].All(char.IsAsciiDigit))
+            return null;
+        return new PatientDocumentLink(payload[..4], payload[4..]);
+    }
+}
+
+internal sealed record Document(int[] Pages, string[] ProposedLabels, string Destinations = "")
+{
+    public static string LabelPayload(string label) =>
+        IsBoundary(label, "FP-") || IsBoundary(label, "LP-") ? label[3..] : label;
+
+    public static bool IsBoundary(string label, string prefix) =>
+        label.Length > prefix.Length && label.StartsWith(prefix, StringComparison.Ordinal);
+
+    [JsonIgnore]
+    public string[] LabelPayloads => ProposedLabels.Select(LabelPayload).Distinct().ToArray();
+
+    [JsonIgnore]
+    public PatientDocumentLink[] PatientLinks =>
+        LabelPayloads.Select(PatientDocumentLink.Parse).OfType<PatientDocumentLink>().ToArray();
+
+    [JsonIgnore]
+    public string[] OtherLabels => LabelPayloads.Where(label => PatientDocumentLink.Parse(label) is null).ToArray();
+
+    [JsonIgnore]
+    public bool IsPatientDocumentOnly => PatientLinks.Length > 0 && OtherLabels.Length == 0;
+}
 internal sealed record Review(Page[] Pages, Document[] Documents, string[] Issues)
 {
     public static Review Group(Page[] pages, Layout layout)
@@ -16,6 +49,9 @@ internal sealed record Review(Page[] Pages, Document[] Documents, string[] Issue
         var issues = new List<string>();
         var group = new List<Page>();
         var active = pages.Where(page => page.Exclusion is null).ToArray();
+        var hasBoundaryMarkers = layout == Layout.FirstAndLast && active.Any(page => page.Barcodes
+            .Any(label => Document.IsBoundary(label, "FP-") || Document.IsBoundary(label, "LP-")));
+        string? openingLabel = null;
 
         void Finish()
         {
@@ -24,10 +60,11 @@ internal sealed record Review(Page[] Pages, Document[] Documents, string[] Issue
 
             var labels = group.SelectMany(page => page.Barcodes).Distinct().ToArray();
             var numbers = group.Select(page => page.Number).ToArray();
-            documents.Add(new Document(numbers, labels));
+            var document = new Document(numbers, labels);
+            documents.Add(document);
             if (labels.Length == 0)
                 issues.Add($"Pages {string.Join(", ", numbers)} have no readable label.");
-            if (labels.Length > 1)
+            if (document.LabelPayloads.Length > 1)
                 issues.Add($"Pages {string.Join(", ", numbers)} have multiple labels. Confirm the intended links.");
             group.Clear();
         }
@@ -35,6 +72,40 @@ internal sealed record Review(Page[] Pages, Document[] Documents, string[] Issue
         // Preserve physical page boundaries when staff exclude pages.
         foreach (var page in pages)
         {
+            if (hasBoundaryMarkers)
+            {
+                if (page.Exclusion is not null)
+                    continue;
+                var first = page.Barcodes.Where(label => Document.IsBoundary(label, "FP-"))
+                    .Select(Document.LabelPayload).Distinct().ToArray();
+                var last = page.Barcodes.Where(label => Document.IsBoundary(label, "LP-"))
+                    .Select(Document.LabelPayload).Distinct().ToArray();
+                if (first.Length > 0)
+                {
+                    if (group.Count > 0)
+                    {
+                        issues.Add($"Pages {group[0].Number}–{group[^1].Number} lack a matching first/last label pair.");
+                        Finish();
+                    }
+                    openingLabel = first.Length == 1 ? first[0] : null;
+                }
+
+                group.Add(page);
+                if (last.Length > 0)
+                {
+                    if (openingLabel is null || last.Length != 1 || last[0] != openingLabel)
+                        issues.Add($"Pages {group[0].Number}–{page.Number} lack a matching first/last label pair.");
+                    Finish();
+                    openingLabel = null;
+                }
+                else if (openingLabel is null && first.Length == 0)
+                {
+                    issues.Add($"Page {page.Number} is outside a matching first/last label pair.");
+                    Finish();
+                }
+                continue;
+            }
+
             if (page.Exclusion is null)
                 group.Add(page);
 

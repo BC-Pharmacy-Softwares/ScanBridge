@@ -39,9 +39,17 @@ internal sealed class ReviewWindow : Form
 
     private sealed record DocumentChoice(Document Document)
     {
-        public override string ToString() => $"Pages {string.Join(", ", Document.Pages)}  ·  " +
-            (Document.Destinations.Length > 0 ? Document.Destinations.ReplaceLineEndings(", ") :
-                Document.ProposedLabels.Length == 0 ? "No proposed link" : string.Join(", ", Document.ProposedLabels));
+        public override string ToString()
+        {
+            var links = Document.PatientLinks
+                .Select(link => $"{link.Type} → patient PHN ending {link.Phn[^4..]}").ToList();
+            if (Document.Destinations.Length > 0 && !Document.IsPatientDocumentOnly)
+                links.Add(Document.Destinations.ReplaceLineEndings(", "));
+            else
+                links.AddRange(Document.OtherLabels);
+            return $"Pages {string.Join(", ", Document.Pages)}  ·  " +
+                (links.Count == 0 ? "No proposed link" : string.Join(", ", links));
+        }
     }
 
     private Batch? Selected => (batches.SelectedItem as BatchChoice)?.Batch;
@@ -495,6 +503,11 @@ internal sealed class ReviewWindow : Form
         if (Selected is not { Review: { } review } batch || documents.SelectedItem is not DocumentChoice choice)
             return;
         var document = choice.Document;
+        if (document.IsPatientDocumentOnly)
+        {
+            status.Text = "This is a patient document. Use Correct labels to edit its document type or PHN.";
+            return;
+        }
         var value = Prompt("Edit proposed links",
             "Enter one proposed link per line as location code, prescription number. Links are for review only.", document.Destinations);
         if (value is null)
@@ -516,7 +529,7 @@ internal sealed class ReviewWindow : Form
             var numbers = string.Join(", ", document.Pages);
             if (document.ProposedLabels.Length == 0 && document.Destinations.Length == 0)
                 issues.Add($"Pages {numbers} have no readable label.");
-            if (document.ProposedLabels.Length > 1 && document.Destinations.Length == 0)
+            if (document.LabelPayloads.Length > 1 && document.Destinations.Length == 0)
                 issues.Add($"Pages {numbers} have multiple labels. Confirm the intended links.");
         }
         return new Review(source, docs, issues.ToArray());
@@ -526,8 +539,18 @@ internal sealed class ReviewWindow : Form
     {
         if (Selected is not { Review: { } review, State: "Needs review" } batch)
             return;
-        if (review.Documents.Any(document => document.Destinations.Length == 0))
-            throw new InvalidOperationException("Enter the proposed location and prescription number for each active document before marking the batch reviewed.");
+        if (review.Issues.Any(issue => issue.Contains("matching first/last label pair", StringComparison.Ordinal) ||
+            issue.Contains("final group lacks a closing label", StringComparison.Ordinal)))
+            throw new InvalidOperationException("Review the first/last page boundaries and save the corrected page grouping before marking the batch reviewed.");
+        if (review.Documents.Any(document => !document.IsPatientDocumentOnly && document.Destinations.Length == 0))
+            throw new InvalidOperationException("Enter the proposed location and prescription number for each document that needs a prescription link.");
+        if (review.Documents.Any(document => document.PatientLinks.Select(link => link.Phn).Distinct().Skip(1).Any()))
+            throw new InvalidOperationException("A proposed document has multiple patient PHNs. Confirm the correct label and page grouping first.");
+        var patientLinks = review.Documents.SelectMany(document => document.PatientLinks).Distinct().ToArray();
+        if (patientLinks.Length > 0 && MessageBox.Show(this,
+            "Confirm the document type and patient PHN against the source labels before marking these proposed patient links reviewed.",
+            "Review patient documents", MessageBoxButtons.OKCancel) != DialogResult.OK)
+            return;
         Save(batch, review, "Marked preview reviewed", "Reviewed");
     }
 
@@ -561,9 +584,12 @@ internal sealed class ReviewWindow : Form
     {
         if (documents.SelectedItem is not DocumentChoice { Document: var document })
             return;
-        if (document.ProposedLabels.Length == 0)
+        var labels = document.OtherLabels;
+        if (labels.Length == 0)
         {
-            status.Text = "Select a document with at least one barcode.";
+            status.Text = document.IsPatientDocumentOnly
+                ? "This barcode links to a patient document. Confirm the PHN during review."
+                : "Select a document with a prescription barcode.";
             return;
         }
 
@@ -577,7 +603,7 @@ internal sealed class ReviewWindow : Form
                 return;
             }
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            var results = await profile.CheckPrescriptionsAsync(document.ProposedLabels, timeout.Token);
+            var results = await profile.CheckPrescriptionsAsync(labels, timeout.Token);
             if (!IsDisposed)
             {
                 status.Text = "Read-only WinRx check complete.";
