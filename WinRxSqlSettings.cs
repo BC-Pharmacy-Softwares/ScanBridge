@@ -6,7 +6,7 @@ using Microsoft.Data.SqlClient;
 namespace ScanBridge;
 
 internal sealed record WinRxSqlSettings(string Server, string Database, string Username, string Password,
-    string? CertificateHostName = null, string? ServerCertificatePath = null)
+    string? CertificateHostName = null, string? ServerCertificatePath = null, bool TrustServerCertificate = false)
 {
     internal SqlConnectionStringBuilder BuildConnection()
     {
@@ -20,13 +20,16 @@ internal sealed record WinRxSqlSettings(string Server, string Database, string U
             UserID = Username.Trim(),
             Password = Password,
             Encrypt = SqlConnectionEncryptOption.Mandatory,
-            TrustServerCertificate = false,
+            TrustServerCertificate = TrustServerCertificate,
             PersistSecurityInfo = false,
             Pooling = false,
             ConnectRetryCount = 0,
             ConnectTimeout = 6,
             ApplicationName = "ScanBridge"
         };
+        if (TrustServerCertificate)
+            return connection;
+
         if (!string.IsNullOrWhiteSpace(ServerCertificatePath))
         {
             if (!Path.IsPathFullyQualified(ServerCertificatePath))

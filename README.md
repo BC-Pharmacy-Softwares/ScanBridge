@@ -23,6 +23,8 @@ Open **Settings → WinRx SQL connection** and enter the SQL Server instance, da
 
 If the certificate is trusted but uses a different DNS name, enter its name in **Certificate DNS name**. If your SQL Server uses a self-signed certificate, choose the exact public certificate provided by your SQL Server administrator in **Server certificate file**. ScanBridge checks the presented certificate against that file. Update the saved path or file when the server certificate changes.
 
+**Trust server certificate (Pharmacy POS compatibility)** keeps SQL encryption enabled and skips server identity verification. It is off by default. Use it for a trusted WinRx server with the same certificate setup as Pharmacy POS.
+
 **Check Rx in WinRx** uses the number inside an `R…A` barcode to count matches in `dbo.RX`. It shows the complete barcode and leaves location confirmation to staff.
 
 Four-letter document codes followed by a ten-digit PHN, such as the configured `RCPT` format, are proposed patient document links. ScanBridge masks the PHN in the proposed document list. Staff confirm the destination before marking the preview reviewed. In **First / last labels** mode, matching `FP-` and `LP-` labels delimit a document and preserve the pages between them. Signature, narcotic, consult, and prescription-level custom document filing require their own verified WinRx operations.
