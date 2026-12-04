@@ -99,6 +99,14 @@ internal sealed class ReviewWindow : Form
             using var window = new AuditWindow(store);
             window.ShowDialog(this);
         })));
+        toolbar.Controls.Add(Button("Open PDF Storage", () => Run(() =>
+        {
+            if (string.IsNullOrWhiteSpace(settings.PdfStorage))
+                throw new InvalidOperationException("Set PDF Storage to the BatchScan folder in Settings.");
+            if (!Directory.Exists(settings.PdfStorage))
+                throw new DirectoryNotFoundException("The configured PDF Storage folder is unavailable.");
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(settings.PdfStorage) { UseShellExecute = true });
+        })));
         toolbar.Controls.Add(Button("Settings…", () => Run(OpenSettings)));
 
         var left = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4 };
@@ -700,14 +708,7 @@ internal sealed class ReviewWindow : Form
             return;
 
         var folder = Path.GetFullPath(settings.ReviewFolder);
-        if (!string.IsNullOrWhiteSpace(settings.WinRxPdfFolder))
-        {
-            var relativeToWinRx = Path.GetRelativePath(settings.WinRxPdfFolder, folder);
-            if (relativeToWinRx == "." ||
-                (!Path.IsPathRooted(relativeToWinRx) && relativeToWinRx != ".." &&
-                !relativeToWinRx.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal)))
-                throw new InvalidOperationException("Choose a review export folder outside the WinRx PDF folder.");
-        }
+        settings.ValidatePdfStorageSeparation();
         Directory.CreateDirectory(folder);
         var filename = $"ScanBridge_{batch.Id:D7}_R{batch.Revision}_P{document.Pages[0]:D3}.pdf";
         var path = Path.Combine(folder, filename);

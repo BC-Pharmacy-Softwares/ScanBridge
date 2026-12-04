@@ -2,22 +2,31 @@ using System.Text.Json;
 
 namespace ScanBridge;
 
-internal sealed record ScanSettings(string Incoming, string ReviewFolder, string WinRxPdfFolder,
+internal sealed record ScanSettings(string Incoming, string ReviewFolder, string? PdfStorage,
     Layout Layout, int PollSeconds, bool OmitBlankBacks, string? BatchScanIncoming = null)
 {
-    public string ValidateBatchScanIncoming()
+    public string ValidateBatchScanIncoming(bool requireAvailable = true)
     {
         if (string.IsNullOrWhiteSpace(BatchScanIncoming) || !Path.IsPathFullyQualified(BatchScanIncoming))
-            throw new InvalidOperationException("Set the WinRxBatchScan Incoming folder in Settings.");
+            throw new InvalidOperationException("Set the WinRxBatchScan Incoming folder in Settings → Advanced.");
         var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(BatchScanIncoming));
-        if (!Directory.Exists(destination))
+        if (requireAvailable && !Directory.Exists(destination))
             throw new DirectoryNotFoundException("The configured WinRxBatchScan Incoming folder is unavailable.");
-        foreach (var other in new[] { Incoming, ReviewFolder, WinRxPdfFolder }.Where(path => !string.IsNullOrWhiteSpace(path)))
+        foreach (var other in new[] { Incoming, ReviewFolder, PdfStorage }.OfType<string>().Where(path => !string.IsNullOrWhiteSpace(path)))
         {
             if (ContainsFolder(other, destination) || ContainsFolder(destination, other))
-                throw new InvalidOperationException("Choose a separate WinRxBatchScan Incoming folder outside the intake, review and WinRx PDF folders.");
+                throw new InvalidOperationException("Choose a separate WinRxBatchScan Incoming folder outside intake, manual review, and PDF Storage.");
         }
         return destination;
+    }
+
+    public void ValidatePdfStorageSeparation()
+    {
+        if (string.IsNullOrWhiteSpace(PdfStorage))
+            return;
+        foreach (var path in new[] { Incoming, ReviewFolder })
+            if (ContainsFolder(path, PdfStorage) || ContainsFolder(PdfStorage, path))
+                throw new InvalidOperationException("Set PDF Storage to a folder separate from batch scan input and manual review.");
     }
 
     private static bool ContainsFolder(string parent, string child)
@@ -31,8 +40,21 @@ internal sealed record ScanSettings(string Incoming, string ReviewFolder, string
     {
         if (!File.Exists(path))
             return new ScanSettings(incoming, Path.Combine(Path.GetDirectoryName(incoming)!, "Review"), "", Layout.Simplex, 3, true);
-        return JsonSerializer.Deserialize<ScanSettings>(File.ReadAllText(path))
+        using var saved = JsonDocument.Parse(File.ReadAllText(path));
+        var settings = saved.RootElement.Deserialize<ScanSettings>()
             ?? throw new InvalidDataException("The ScanBridge settings file is empty.");
+        if (settings.PdfStorage is null && saved.RootElement.TryGetProperty("WinRxPdfFolder", out var legacy))
+        {
+            var root = legacy.ValueKind == JsonValueKind.String ? legacy.GetString() : null;
+            if (!string.IsNullOrWhiteSpace(root) && Path.IsPathFullyQualified(root))
+            {
+                var folder = Path.TrimEndingDirectorySeparator(root);
+                var storage = string.Equals(Path.GetFileName(folder), "BatchScan", StringComparison.OrdinalIgnoreCase)
+                    ? folder : Path.Combine(folder, "BatchScan");
+                return settings with { PdfStorage = storage };
+            }
+        }
+        return settings;
     }
 
     public void Save(string path)
@@ -56,46 +78,59 @@ internal sealed class SettingsWindow : Form
         Settings = settings;
         Text = "ScanBridge Settings";
         Font = new Font("Segoe UI", 10);
-        ClientSize = new Size(800, 400);
+        ClientSize = new Size(800, 455);
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = MaximizeBox = false;
         ShowInTaskbar = false;
 
-        var panel = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(18), ColumnCount = 3, RowCount = 10 };
+        var panel = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(18), ColumnCount = 3, RowCount = 11 };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 220));
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        for (var row = 0; row < 10; row++)
+        for (var row = 0; row < 11; row++)
             panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         var incoming = FolderField("Batch scan input folder", settings.Incoming, 0);
-        var review = FolderField("Review export folder", settings.ReviewFolder, 1);
-        var winRx = FolderField("WinRx PDF folder", settings.WinRxPdfFolder, 2);
-        var batchScan = FolderField("WinRxBatchScan Incoming", settings.BatchScanIncoming ?? "", 3);
+        var review = FolderField("Manual review folder", settings.ReviewFolder, 1);
+        var pdfStorage = FolderField("PDF Storage", settings.PdfStorage ?? "", 2);
         var mode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
         mode.Items.AddRange(["Simplex", "Duplex", "First / last labels", "Manual"]);
         mode.SelectedIndex = (int)settings.Layout;
-        AddField("Default scan layout", mode, 4);
+        AddField("Default scan layout", mode, 3);
         var seconds = new NumericUpDown { Minimum = 2, Maximum = 300, Value = settings.PollSeconds, Width = 100 };
-        AddField("Check for PDFs (seconds)", seconds, 5);
+        AddField("Check for PDFs (seconds)", seconds, 4);
         var blank = new CheckBox { Text = "Omit blank duplex backs from proposed PDFs", Checked = settings.OmitBlankBacks, AutoSize = true };
-        panel.Controls.Add(blank, 1, 6);
+        panel.Controls.Add(blank, 1, 5);
         var sql = new Button { Text = "WinRx SQL connection…", AutoSize = true };
         sql.Click += (_, _) =>
         {
             using var dialog = new WinRxConnectionWindow(dataDirectory);
             dialog.ShowDialog(this);
         };
-        AddField("Database", sql, 7);
-        var note = new Label { Text = "Live submission uses the WinRxBatchScan Incoming folder. Preview exports use the review folder.",
+        AddField("Database", sql, 6);
+        var advanced = new Button { Text = "Show advanced settings", AutoSize = true };
+        panel.Controls.Add(advanced, 1, 7);
+        var batchScan = FolderField("WinRxBatchScan Incoming", settings.BatchScanIncoming ?? "", 8);
+        var advancedFields = Enumerable.Range(0, 3).Select(column => panel.GetControlFromPosition(column, 8)!).ToArray();
+        var showAdvanced = false;
+        foreach (var field in advancedFields)
+            field.Visible = false;
+        advanced.Click += (_, _) =>
+        {
+            showAdvanced = !showAdvanced;
+            foreach (var field in advancedFields)
+                field.Visible = showAdvanced;
+            advanced.Text = showAdvanced ? "Hide advanced settings" : "Show advanced settings";
+        };
+        var note = new Label { Text = @"PDF Storage is the BatchScan folder containing the YYYY-MM folders.",
             AutoSize = true, Margin = new Padding(3, 9, 3, 9) };
-        panel.Controls.Add(note, 0, 8);
+        panel.Controls.Add(note, 0, 9);
         panel.SetColumnSpan(note, 3);
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.RightToLeft };
         var save = new Button { Text = "Save settings", AutoSize = true };
         var cancel = new Button { Text = "Close", AutoSize = true, DialogResult = DialogResult.Cancel };
         buttons.Controls.AddRange([save, cancel]);
-        panel.Controls.Add(buttons, 0, 9);
+        panel.Controls.Add(buttons, 0, 10);
         panel.SetColumnSpan(buttons, 3);
         Controls.Add(panel);
         AcceptButton = save;
@@ -106,15 +141,16 @@ internal sealed class SettingsWindow : Form
             {
                 var inputPath = FullFolder(incoming.Text);
                 var reviewPath = FullFolder(review.Text);
-                var winRxPath = string.IsNullOrWhiteSpace(winRx.Text) ? "" : FullFolder(winRx.Text);
+                var storagePath = string.IsNullOrWhiteSpace(pdfStorage.Text) ? "" : FullFolder(pdfStorage.Text);
                 if (!Directory.Exists(inputPath))
                     throw new DirectoryNotFoundException("Choose an existing batch scan input folder.");
                 if (string.Equals(inputPath, reviewPath, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Choose a review export folder outside the input folder.");
-                var updated = new ScanSettings(inputPath, reviewPath, winRxPath, (Layout)mode.SelectedIndex,
+                    throw new InvalidOperationException("Choose a manual review folder outside the input folder.");
+                var updated = new ScanSettings(inputPath, reviewPath, storagePath, (Layout)mode.SelectedIndex,
                     (int)seconds.Value, blank.Checked, string.IsNullOrWhiteSpace(batchScan.Text) ? null : FullFolder(batchScan.Text));
+                updated.ValidatePdfStorageSeparation();
                 if (updated.BatchScanIncoming is not null)
-                    updated.ValidateBatchScanIncoming();
+                    updated.ValidateBatchScanIncoming(requireAvailable: false);
                 updated.Save(settingsPath);
                 Settings = updated;
                 DialogResult = DialogResult.OK;
