@@ -10,6 +10,21 @@ namespace ScanBridge;
 internal enum Layout { Simplex, Duplex, FirstAndLast, Manual }
 
 internal sealed record Page(int Number, string[] Barcodes, string? Exclusion = null);
+internal sealed record PrescriptionLabel(string Location, string Number, long Rx)
+{
+    public static PrescriptionLabel? Parse(string label)
+    {
+        if (label.Length is < 3 or > 17 || label[0] != 'R' || !char.IsAsciiLetterUpper(label[^1]))
+            return null;
+        var number = label[1..^1];
+        return number.All(char.IsAsciiDigit) && long.TryParse(number, out var rx) && rx > 0
+            ? new PrescriptionLabel(label[^1].ToString(), number, rx)
+            : null;
+    }
+
+    public string Destination => $"{Location}, {Number}";
+}
+
 internal sealed record PatientDocumentLink(string Type, string Phn)
 {
     public static PatientDocumentLink? Parse(string label)
@@ -42,6 +57,13 @@ internal sealed record Document(int[] Pages, string[] ProposedLabels, string Des
 
     [JsonIgnore]
     public bool IsPatientDocumentOnly => PatientLinks.Length > 0 && OtherLabels.Length == 0;
+
+    public string[] SuggestedRxDestinations()
+    {
+        var labels = OtherLabels.Select(PrescriptionLabel.Parse).ToArray();
+        return labels.Any(label => label is null) ? [] :
+            labels.Select(label => label!.Destination).Distinct(StringComparer.Ordinal).ToArray();
+    }
 }
 internal sealed record Review(Page[] Pages, Document[] Documents, string[] Issues, FilingIntent? Filing = null)
 {

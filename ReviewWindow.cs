@@ -840,13 +840,17 @@ internal sealed class ReviewWindow : Form
             return;
         }
         var value = Prompt("Edit proposed links",
-            "Enter one proposed link per line as location code, prescription number. Links are for review only.", document.Destinations);
+            "Use one link per line, for example A, 12345. Check the location and Rx number against the scan.",
+            document.Destinations.Length > 0 ? document.Destinations :
+                string.Join(Environment.NewLine, document.SuggestedRxDestinations()));
         if (value is null)
             return;
         var links = Lines(value).Select(line => line.Split(',', StringSplitOptions.TrimEntries)).ToArray();
-        if (links.Any(link => link.Length != 2 || link.Any(string.IsNullOrWhiteSpace)))
-            throw new InvalidOperationException("Enter each link as location code, prescription number.");
-        var edited = document with { Destinations = string.Join(Environment.NewLine, links.Select(link => string.Join(", ", link)).Distinct()) };
+        if (links.Any(link => link.Length != 2 || link[0].Length != 1 ||
+            PrescriptionLabel.Parse($"R{link[1]}{link[0].ToUpperInvariant()}") is null))
+            throw new InvalidOperationException("Enter one location letter and Rx number per line, for example A, 12345.");
+        var edited = document with { Destinations = string.Join(Environment.NewLine,
+            links.Select(link => $"{link[0].ToUpperInvariant()}, {link[1]}").Distinct(StringComparer.Ordinal)) };
         var docs = review.Documents.Select(item => ReferenceEquals(item, document) ? edited : item).ToArray();
         Save(batch, UpdateReview(review, review.Pages, docs), $"Edited proposed links for pages {string.Join(", ", document.Pages)}");
     }
@@ -873,16 +877,25 @@ internal sealed class ReviewWindow : Form
         if (review.Issues.Any(issue => issue.Contains("matching first/last label pair", StringComparison.Ordinal) ||
             issue.Contains("final group lacks a closing label", StringComparison.Ordinal)))
             throw new InvalidOperationException("Review the first/last page boundaries and save the corrected page grouping before marking the batch reviewed.");
-        if (review.Documents.Any(document => !document.IsPatientDocumentOnly && document.Destinations.Length == 0))
-            throw new InvalidOperationException("Enter the proposed location and prescription number for each document that needs a prescription link.");
+        var docs = review.Documents.Select(document => document.IsPatientDocumentOnly || document.Destinations.Length > 0
+            ? document : document with { Destinations = string.Join(Environment.NewLine, document.SuggestedRxDestinations()) }).ToArray();
+        var missing = docs.FirstOrDefault(document => !document.IsPatientDocumentOnly && document.Destinations.Length == 0);
+        if (missing is not null)
+            throw new InvalidOperationException($"Select pages {string.Join(", ", missing.Pages)} in Proposed documents and click Edit proposed links. Enter the location letter and Rx number, for example A, 12345.");
         if (review.Documents.Any(document => document.PatientLinks.Select(link => link.Phn).Distinct().Skip(1).Any()))
             throw new InvalidOperationException("A proposed document has multiple patient PHNs. Confirm the correct label and page grouping first.");
-        var patientLinks = review.Documents.SelectMany(document => document.PatientLinks).Distinct().ToArray();
-        if (patientLinks.Length > 0 && MessageBox.Show(this,
-            "Confirm the document type and patient PHN against the source labels before marking these proposed patient links reviewed.",
-            "Review patient documents", MessageBoxButtons.OKCancel) != DialogResult.OK)
+        var summary = docs.Select(document =>
+        {
+            var destinations = document.PatientLinks.Select(link => $"{link.Type} patient PHN ending {link.Phn[^4..]}").ToList();
+            if (!document.IsPatientDocumentOnly)
+                destinations.AddRange(Lines(document.Destinations).Select(line => $"Rx link {line}"));
+            return $"Pages {string.Join(", ", document.Pages)}: {string.Join("  |  ", destinations)}";
+        });
+        if (docs.Length > 0 && Prompt("Confirm proposed links",
+            "Check each location, Rx number, or patient barcode against the original scan before confirming.",
+            string.Join(Environment.NewLine, summary), readOnly: true) is null)
             return;
-        Save(batch, review, "Marked preview reviewed", "Reviewed");
+        Save(batch, UpdateReview(review, review.Pages, docs), "Confirmed proposed links and marked batch reviewed", "Reviewed");
     }
 
     private void ExportDocument()
@@ -953,14 +966,15 @@ internal sealed class ReviewWindow : Form
         return distinct ? lines.Distinct().ToArray() : lines;
     }
 
-    private string? Prompt(string title, string instruction, string initial)
+    private string? Prompt(string title, string instruction, string initial, bool readOnly = false)
     {
         using var dialog = new Form { Text = title, StartPosition = FormStartPosition.CenterParent,
             ClientSize = new Size(545, 320), MinimizeBox = false, MaximizeBox = false, Font = Font };
-        var text = new TextBox { Text = initial, Multiline = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill };
+        var text = new TextBox { Text = initial, Multiline = true, ReadOnly = readOnly,
+            ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill };
         var label = new Label { Text = instruction, Height = 48, Dock = DockStyle.Top };
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 42, FlowDirection = FlowDirection.RightToLeft };
-        var save = new Button { Text = "Save", DialogResult = DialogResult.OK, AutoSize = true };
+        var save = new Button { Text = readOnly ? "Confirm" : "Save", DialogResult = DialogResult.OK, AutoSize = true };
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
         buttons.Controls.AddRange([save, cancel]);
         dialog.Controls.Add(text);

@@ -43,8 +43,8 @@ internal static class DirectWinRxFiling
 
                 var location = parts[0].ToUpperInvariant();
                 var exactLabel = document.OtherLabels.FirstOrDefault(label =>
-                    label.Length > 2 && label[0] == 'R' && label.EndsWith(location, StringComparison.Ordinal) &&
-                    label[1..^1].All(char.IsAsciiDigit) && long.TryParse(label[1..^1], out var value) && value == rx);
+                    PrescriptionLabel.Parse(label) is { } prescription &&
+                    prescription.Location == location && prescription.Rx == rx);
                 links.Add(new FilingLink(exactLabel ?? $"R{parts[1]}{location}", null, rx, location));
             }
             if (links.Count == 0)

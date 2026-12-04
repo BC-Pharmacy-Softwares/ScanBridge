@@ -70,15 +70,14 @@ internal sealed record WinRxSqlSettings(string Server, string Database, string U
         var results = new List<string>();
         foreach (var label in labels)
         {
-            var middle = label.Length > 2 ? label[1..^1] : "";
-            if (!label.StartsWith('R') || !label.EndsWith('A') || middle.Length is < 1 or > 15 ||
-                !middle.All(char.IsAsciiDigit) || !long.TryParse(middle, out var rx) || rx == 0)
+            var prescription = PrescriptionLabel.Parse(label);
+            if (prescription is null)
             {
                 results.Add($"{label} — format needs staff review");
                 continue;
             }
 
-            number.Value = (double)rx;
+            number.Value = (double)prescription.Rx;
             var count = (long)(await command.ExecuteScalarAsync(cancellationToken)
                 ?? throw new InvalidOperationException("WinRx returned no lookup result."));
             var outcome = count switch
@@ -87,7 +86,7 @@ internal sealed record WinRxSqlSettings(string Server, string Database, string U
                 1 => "one Rx number match; confirm location",
                 _ => $"multiple matching records ({count}); review required"
             };
-            results.Add($"{label} → Rx {rx} — {outcome}");
+            results.Add($"{label} → Rx {prescription.Number}, location {prescription.Location} — {outcome}");
         }
         return results.ToArray();
     }

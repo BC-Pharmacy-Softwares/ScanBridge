@@ -28,7 +28,7 @@ This build uses the desktop session for intake. ScanBridge supports direct filin
 ### File reviewed PDFs directly in WinRx
 
 1. Set **PDF Storage** to the PDF root WinRx reads. Under **Filing method**, choose **File directly in WinRx** and save your WinRx SQL connection. Direct filing requires access to the PDF folder and SQL permission to read the destinations and register attachment records.
-2. Review the pages and correct their labels or grouping as needed. For Written Rx documents, use **Edit proposed links** to confirm each location and Rx number. For an RCPT patient document, confirm the proposed PHN. Choose **Mark reviewed**, then **File reviewed batch in WinRx**.
+2. Review the pages and correct their labels or grouping as needed. ScanBridge proposes a location and Rx number from recognized prescription barcodes. Use **Edit proposed links** to correct or supply them. Choose **Mark reviewed** to confirm the proposed Rx and RCPT patient links, then choose **File reviewed batch in WinRx**.
 3. ScanBridge saves the reviewed pages under `BatchScan\YYYY-MM`, registers the relative paths in WinRx, and reads back the links and PDF bytes. Open the resulting attachment under **View Written Rx** or **Patient → Documents** to confirm it in WinRx, then choose **Confirm WinRx filing**.
 4. If filing is interrupted, retry the same batch with the same SQL and storage settings. ScanBridge reuses the prepared PDF and existing matching attachment records.
 
