@@ -140,7 +140,7 @@ internal sealed record Review(Page[] Pages, Document[] Documents, string[] Issue
 }
 
 internal sealed record Batch(long Id, string Name, string Hash, string State, string? Error, Review? Review, int Revision);
-internal sealed record AuditEntry(string Time, string Action);
+internal sealed record AuditEntry(long Id, long BatchId, DateTimeOffset Time, string Actor, string Action);
 
 internal sealed class QueueStore
 {
@@ -216,11 +216,11 @@ internal sealed class QueueStore
             throw new InvalidOperationException("Only a scanned batch that has never been submitted can be sent.");
         if (!IsFreshScanName(batch.Name))
             throw new InvalidOperationException("This filename matches a WinRxBatchScan output. Submit the fresh scanner PDF to avoid filing it twice.");
-        if (History(batch.Id).Any(entry => entry.Action.Contains(" • Corrected labels on page ", StringComparison.Ordinal) ||
-            entry.Action.Contains(" • Excluded page ", StringComparison.Ordinal) ||
-            entry.Action.Contains(" • Restored page ", StringComparison.Ordinal) ||
-            entry.Action.EndsWith(" • Saved manual page grouping", StringComparison.Ordinal) ||
-            entry.Action.Contains(" • Edited proposed links for pages ", StringComparison.Ordinal)))
+        if (History(batch.Id).Any(entry => entry.Action.StartsWith("Corrected labels on page ", StringComparison.Ordinal) ||
+            entry.Action.StartsWith("Excluded page ", StringComparison.Ordinal) ||
+            entry.Action.StartsWith("Restored page ", StringComparison.Ordinal) ||
+            entry.Action == "Saved manual page grouping" ||
+            entry.Action.StartsWith("Edited proposed links for pages ", StringComparison.Ordinal)))
             throw new InvalidOperationException("This batch has manual corrections. Use the exported PDF for manual filing or import the corrected scanner PDF with the correct printed barcodes.");
 
         var folder = settings.ValidateBatchScanIncoming();
@@ -239,7 +239,12 @@ internal sealed class QueueStore
             // Persist the submission intent before exposing a PDF to the watcher.
             // If this process stops during the move, staff must verify the vendor log.
             Save(batch, HandoffPending, batch.Review, $"Prepared live handoff for {name}");
-            File.Move(temporary, destination);
+            try { File.Move(temporary, destination); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                RecordEvent(batch.Id, $"Live submission could not be confirmed for {name}: {error.Message}");
+                throw;
+            }
             Save(batch with { Revision = batch.Revision + 1 }, HandoffSubmitted, batch.Review,
                 $"Submitted {name} to WinRxBatchScan");
             return name;
@@ -309,7 +314,13 @@ internal sealed class QueueStore
         transaction.Commit();
     }
 
-    private static void Record(SqliteConnection db, SqliteTransaction transaction, long id, string action)
+    public void RecordEvent(long batchId, string action)
+    {
+        using var db = Open();
+        Record(db, null, batchId, action);
+    }
+
+    private static void Record(SqliteConnection db, SqliteTransaction? transaction, long id, string action)
     {
         Execute(db, transaction, "INSERT INTO audit(batch,time,actor,action) VALUES($id,$time,$actor,$action)",
             ("$id", id), ("$time", DateTimeOffset.UtcNow.ToString("O")),
@@ -319,13 +330,36 @@ internal sealed class QueueStore
     public List<AuditEntry> History(long id)
     {
         using var db = Open();
-        using var command = Command(db, null, "SELECT time, actor, action FROM audit WHERE batch=$id ORDER BY audit.id",
+        using var command = Command(db, null, "SELECT id, batch, time, actor, action FROM audit WHERE batch=$id ORDER BY id",
             ("$id", id));
+        return ReadAudit(command);
+    }
+
+    public List<AuditEntry> ReadAuditLog(string search, long? beforeId, int limit)
+    {
+        search = search.Trim();
+        var batchText = search.StartsWith('#') ? search[1..] : search;
+        var batchId = long.TryParse(batchText, out var batch) && batch > 0 ? batch : (long?)null;
+        using var db = Open();
+        using var command = Command(db, null, """
+            SELECT id, batch, time, actor, action
+            FROM audit
+            WHERE id < $before
+              AND ($search = '' OR batch = $batch OR instr(lower(actor), lower($search)) > 0
+                   OR instr(lower(action), lower($search)) > 0)
+            ORDER BY id DESC
+            LIMIT $limit
+            """, ("$before", beforeId ?? long.MaxValue), ("$search", search), ("$batch", batchId), ("$limit", limit));
+        return ReadAudit(command);
+    }
+
+    private static List<AuditEntry> ReadAudit(SqliteCommand command)
+    {
         using var reader = command.ExecuteReader();
         var result = new List<AuditEntry>();
         while (reader.Read())
-            result.Add(new AuditEntry(DateTimeOffset.Parse(reader.GetString(0)).ToLocalTime().ToString("g"),
-                $"{reader.GetString(1)} • {reader.GetString(2)}"));
+            result.Add(new AuditEntry(reader.GetInt64(0), reader.GetInt64(1),
+                DateTimeOffset.Parse(reader.GetString(2)).ToLocalTime(), reader.GetString(3), reader.GetString(4)));
         return result;
     }
 }

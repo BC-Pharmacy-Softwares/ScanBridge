@@ -94,6 +94,11 @@ internal sealed class ReviewWindow : Form
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(settings.Incoming) { UseShellExecute = true });
         })));
         toolbar.Controls.Add(ReviewButton("Retry failed scan", Retry));
+        toolbar.Controls.Add(Button("Audit log…", () => Run(() =>
+        {
+            using var window = new AuditWindow(store);
+            window.ShowDialog(this);
+        })));
         toolbar.Controls.Add(Button("Settings…", () => Run(OpenSettings)));
 
         var left = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4 };
@@ -377,7 +382,7 @@ internal sealed class ReviewWindow : Form
                     try { review = PdfScanner.Scan(store.Original(batch.Hash), scanLayout, settings.OmitBlankBacks); }
                     catch (Exception error)
                     {
-                        store.Save(batch, "Scan failed", null, "Scan failed", error.Message);
+                        store.Save(batch, "Scan failed", null, $"Scan failed: {error.Message}", error.Message);
                         processed = true;
                         continue;
                     }
@@ -455,7 +460,7 @@ internal sealed class ReviewWindow : Form
         var review = batch?.Review;
         pages.DataSource = review?.Pages.Select(page => new PageChoice(page)).ToList();
         documents.DataSource = review?.Documents.Select(document => new DocumentChoice(document)).ToList();
-        audit.DataSource = batch is null ? null : store.History(batch.Id).Select(entry => $"{entry.Time}  {entry.Action}").ToList();
+        ShowBatchAudit(batch?.Id);
         details.Text = batch?.Error ?? (review is null ? "" : review.Issues.Length == 0
             ? "No automatic grouping issues. Confirm the pages and proposed links."
             : string.Join(Environment.NewLine, review.Issues));
@@ -469,6 +474,12 @@ internal sealed class ReviewWindow : Form
         confirmFilingButton.Enabled = batch?.State is QueueStore.HandoffPending or QueueStore.HandoffSubmitted;
         if (review is null)
             ClearPreview();
+    }
+
+    private void ShowBatchAudit(long? id)
+    {
+        audit.DataSource = id is null ? null : store.History(id.Value)
+            .Select(entry => $"{entry.Time:g}  {entry.Actor} • {entry.Action}").ToList();
     }
 
     private async Task SubmitBatch()
@@ -706,6 +717,8 @@ internal sealed class ReviewWindow : Form
             return;
         }
         PdfScanner.Export(store.Original(batch.Hash), document.Pages, path);
+        store.RecordEvent(batch.Id, $"Exported proposed PDF {filename} (pages {string.Join(", ", document.Pages)})");
+        ShowBatchAudit(batch.Id);
         status.Text = $"Exported {path}";
     }
 

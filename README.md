@@ -10,6 +10,8 @@ Download the Windows x64 **Setup.exe** from [GitHub Releases](https://github.com
 
 The release also includes a portable Windows x64 executable. Both builds include the .NET runtime.
 
+Open **Audit log** on the main toolbar to see events across all batches. Search by batch number, Windows user, or event text. The selected batch also has its own **Audit history** below the preview.
+
 Closing or minimizing the main window sends ScanBridge to the Windows notification area and keeps automatic intake running. Double-click its icon or choose **Open ScanBridge** from the icon menu to reopen it. Choose **Exit ScanBridge** to stop after any active import or scan finishes.
 
 1. Open **Settings** to choose the batch intake folder, review export folder, default scan layout, and polling interval. Select **Import PDFs**, or use **Open Incoming folder** and copy a batch PDF there. Automatic intake runs while the app is open. Use a unique filename per incoming batch.
