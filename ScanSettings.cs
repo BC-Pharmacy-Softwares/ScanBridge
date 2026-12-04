@@ -1,14 +1,20 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace ScanBridge;
 
 internal sealed record ScanSettings(string Incoming, string ReviewFolder, string? PdfStorage,
-    Layout Layout, int PollSeconds, bool OmitBlankBacks, string? BatchScanIncoming = null)
+    Layout Layout, int PollSeconds, bool OmitBlankBacks, string? BatchScanIncoming = null, bool? UseBatchScan = null)
 {
+    [JsonIgnore]
+    public bool BatchScanFilingEnabled => UseBatchScan ?? !string.IsNullOrWhiteSpace(BatchScanIncoming);
+
     public string ValidateBatchScanIncoming(bool requireAvailable = true)
     {
+        if (!BatchScanFilingEnabled)
+            throw new InvalidOperationException("Choose Send through WinRxBatchScan under Settings → Filing method.");
         if (string.IsNullOrWhiteSpace(BatchScanIncoming) || !Path.IsPathFullyQualified(BatchScanIncoming))
-            throw new InvalidOperationException("Set the WinRxBatchScan Incoming folder in Settings → Advanced.");
+            throw new InvalidOperationException("Set the WinRxBatchScan input folder under Settings → Filing method.");
         var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(BatchScanIncoming));
         if (requireAvailable && !Directory.Exists(destination))
             throw new DirectoryNotFoundException("The configured WinRxBatchScan Incoming folder is unavailable.");
@@ -89,61 +95,65 @@ internal sealed class SettingsWindow : Form
         Settings = settings;
         Text = "ScanBridge Settings";
         Font = new Font("Segoe UI", 10);
-        ClientSize = new Size(800, 455);
+        ClientSize = new Size(870, 590);
+        MinimumSize = new Size(760, 500);
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = MaximizeBox = false;
         ShowInTaskbar = false;
 
-        var panel = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(18), ColumnCount = 3, RowCount = 11 };
-        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 220));
+        var panel = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(18, 12, 18, 0),
+            ColumnCount = 3, RowCount = 17 };
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 183));
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        for (var row = 0; row < 11; row++)
+        for (var row = 0; row < panel.RowCount; row++)
             panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var incoming = FolderField("Batch scan input folder", settings.Incoming, 0);
-        var review = FolderField("Manual review folder", settings.ReviewFolder, 1);
-        var pdfStorage = FolderField("PDF Storage", settings.PdfStorage ?? "", 2);
+        AddHeading("Scan folders", 0);
+        var incoming = FolderField("Batch scan input folder", settings.Incoming, 1);
+        AddHelp("Your scanner drops new PDFs here. ScanBridge watches this folder.", 2);
+        var review = FolderField("Manual review folder", settings.ReviewFolder, 3);
+        AddHelp("ScanBridge saves PDFs here when you click Export proposed PDF.", 4);
+        var pdfStorage = FolderField("PDF Storage", settings.PdfStorage ?? "", 5);
+        AddHelp(@"Optional archive location, for example D:\WinRX\pdf. Open PDF Storage takes you to its BatchScan month folders.", 6);
+
+        AddHeading("WinRx filing", 7);
+        var filing = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
+        filing.Items.AddRange(["Review and export only", "Send through WinRxBatchScan"]);
+        filing.SelectedIndex = settings.BatchScanFilingEnabled ? 1 : 0;
+        AddField("Filing method", filing, 8);
+        var filingHelp = AddHelp("", 9);
+        var batchScan = FolderField("WinRxBatchScan input", settings.BatchScanIncoming ?? "", 10);
+        var batchScanHelp = AddHelp("Use the Batch Scan Input Folder shown in WinRxBatchScan. Keep that app running to process submissions.", 11);
+        var filingFields = Enumerable.Range(0, 3).Select(column => panel.GetControlFromPosition(column, 10)!).ToArray();
+        filing.SelectedIndexChanged += (_, _) => UpdateFilingFields();
+        UpdateFilingFields();
+
+        AddHeading("Scan options", 12);
         var mode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
         mode.Items.AddRange(["Simplex", "Duplex", "First / last labels", "Manual"]);
         mode.SelectedIndex = (int)settings.Layout;
-        AddField("Default scan layout", mode, 3);
+        AddField("Default scan layout", mode, 13);
         var seconds = new NumericUpDown { Minimum = 2, Maximum = 300, Value = settings.PollSeconds, Width = 100 };
-        AddField("Check for PDFs (seconds)", seconds, 4);
+        AddField("Check for PDFs (seconds)", seconds, 14);
         var blank = new CheckBox { Text = "Omit blank duplex backs from proposed PDFs", Checked = settings.OmitBlankBacks, AutoSize = true };
-        panel.Controls.Add(blank, 1, 5);
+        panel.Controls.Add(blank, 1, 15);
         var sql = new Button { Text = "WinRx SQL connection…", AutoSize = true };
         sql.Click += (_, _) =>
         {
             using var dialog = new WinRxConnectionWindow(dataDirectory);
             dialog.ShowDialog(this);
         };
-        AddField("Database", sql, 6);
-        var advanced = new Button { Text = "Show advanced settings", AutoSize = true };
-        panel.Controls.Add(advanced, 1, 7);
-        var batchScan = FolderField("WinRxBatchScan Incoming", settings.BatchScanIncoming ?? "", 8);
-        var advancedFields = Enumerable.Range(0, 3).Select(column => panel.GetControlFromPosition(column, 8)!).ToArray();
-        var showAdvanced = false;
-        foreach (var field in advancedFields)
-            field.Visible = false;
-        advanced.Click += (_, _) =>
-        {
-            showAdvanced = !showAdvanced;
-            foreach (var field in advancedFields)
-                field.Visible = showAdvanced;
-            advanced.Text = showAdvanced ? "Hide advanced settings" : "Show advanced settings";
-        };
-        var note = new Label { Text = @"PDF Storage is the WinRx PDF root, for example D:\WinRX\pdf. Filed scans are under BatchScan\YYYY-MM.",
-            AutoSize = true, Margin = new Padding(3, 9, 3, 9) };
-        panel.Controls.Add(note, 0, 9);
-        panel.SetColumnSpan(note, 3);
-        var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.RightToLeft };
+        AddField("Prescription lookup", sql, 16);
+        var body = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+        body.Controls.Add(panel);
+        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true,
+            FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(12, 4, 12, 7) };
         var save = new Button { Text = "Save settings", AutoSize = true };
         var cancel = new Button { Text = "Close", AutoSize = true, DialogResult = DialogResult.Cancel };
         buttons.Controls.AddRange([save, cancel]);
-        panel.Controls.Add(buttons, 0, 10);
-        panel.SetColumnSpan(buttons, 3);
-        Controls.Add(panel);
+        Controls.Add(body);
+        Controls.Add(buttons);
         AcceptButton = save;
         CancelButton = cancel;
         save.Click += (_, _) =>
@@ -158,10 +168,15 @@ internal sealed class SettingsWindow : Form
                     throw new DirectoryNotFoundException("Choose an existing batch scan input folder.");
                 if (string.Equals(inputPath, reviewPath, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Choose a manual review folder outside the input folder.");
+                var sendToWinRx = filing.SelectedIndex == 1;
+                var destination = sendToWinRx && !string.IsNullOrWhiteSpace(batchScan.Text)
+                    ? FullFolder(batchScan.Text) : settings.BatchScanIncoming;
+                if (sendToWinRx && string.IsNullOrWhiteSpace(batchScan.Text))
+                    throw new InvalidOperationException("Choose the input folder watched by WinRxBatchScan.");
                 var updated = new ScanSettings(inputPath, reviewPath, storagePath, (Layout)mode.SelectedIndex,
-                    (int)seconds.Value, blank.Checked, string.IsNullOrWhiteSpace(batchScan.Text) ? null : FullFolder(batchScan.Text));
+                    (int)seconds.Value, blank.Checked, destination, sendToWinRx);
                 updated.ValidatePdfStorageSeparation();
-                if (updated.BatchScanIncoming is not null)
+                if (sendToWinRx)
                     updated.ValidateBatchScanIncoming(requireAvailable: false);
                 updated.Save(settingsPath);
                 Settings = updated;
@@ -169,6 +184,34 @@ internal sealed class SettingsWindow : Form
             }
             catch (Exception error) { MessageBox.Show(this, error.Message, Text); }
         };
+
+        void UpdateFilingFields()
+        {
+            var enabled = filing.SelectedIndex == 1;
+            foreach (var field in filingFields)
+                field.Visible = enabled;
+            batchScanHelp.Visible = enabled;
+            filingHelp.Text = enabled
+                ? "Choose Send to WinRxBatchScan on a batch when it is ready for filing."
+                : "ScanBridge reads barcodes and exports PDFs for review. Filing is off.";
+        }
+
+        void AddHeading(string text, int row)
+        {
+            var label = new Label { Text = text, AutoSize = true, Font = new Font("Segoe UI Semibold", 12),
+                Margin = new Padding(3, 9, 3, 3) };
+            panel.Controls.Add(label, 0, row);
+            panel.SetColumnSpan(label, 3);
+        }
+
+        Label AddHelp(string text, int row)
+        {
+            var label = new Label { Text = text, AutoSize = true, ForeColor = SystemColors.GrayText,
+                MaximumSize = new Size(560, 0), Margin = new Padding(3, 0, 3, 4) };
+            panel.Controls.Add(label, 1, row);
+            panel.SetColumnSpan(label, 2);
+            return label;
+        }
 
         void AddField(string name, Control field, int row)
         {

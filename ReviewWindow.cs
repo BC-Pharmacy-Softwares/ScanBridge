@@ -281,7 +281,7 @@ internal sealed class ReviewWindow : Form
 
     private void UpdateFilingMode()
     {
-        var mode = string.IsNullOrWhiteSpace(settings.BatchScanIncoming) ? "Scan review" : "WinRx filing";
+        var mode = settings.BatchScanFilingEnabled ? "WinRx filing" : "Scan review";
         Text = $"{AppName} — {mode}";
         modeHeading.Text = $"ScanBridge  /  {mode}";
     }
@@ -505,7 +505,7 @@ internal sealed class ReviewWindow : Form
             button.Enabled = editable && review is not null;
         foreach (var button in actions.Skip(6))
             button.Enabled = review is not null;
-        submitButton.Enabled = editable && review is not null && !string.IsNullOrWhiteSpace(settings.BatchScanIncoming);
+        submitButton.Enabled = editable && review is not null && settings.BatchScanFilingEnabled;
         confirmFilingButton.Enabled = batch?.State is QueueStore.HandoffPending or QueueStore.HandoffSubmitted;
         if (review is null)
             ClearPreview();

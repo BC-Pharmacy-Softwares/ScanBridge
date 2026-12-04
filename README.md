@@ -25,7 +25,7 @@ This build uses the desktop session for intake. WinRxBatchScan handles live atta
 
 ### Send a batch to live WinRx processing
 
-1. In **Settings → Show advanced settings**, set **WinRxBatchScan Incoming** if you use a running copy of WinRxBatchScan for live filing. Use the input folder it watches. Keep it separate from batch scan input, manual review, and PDF Storage. In WinRxBatchScan, choose the mode that matches the scanner and confirm that existing attachments are handled as intended, such as by using its Append setting.
+1. In **Settings → Filing method**, choose **Send through WinRxBatchScan** to use the vendor handoff or **Review and export only** to keep filing off. When using the handoff, enter the **Batch Scan Input Folder** shown in WinRxBatchScan. Keep it separate from scanner input, manual review, and PDF Storage. In WinRxBatchScan, choose the mode that matches the scanner and confirm that existing attachments are handled as intended, such as by using its Append setting.
 2. Import a fresh scanner PDF and review the proposed barcodes. Choose **Send to WinRxBatchScan** to submit the original PDF. If staff edited barcodes, exclusions, grouping, or links in ScanBridge, use the reviewed export for manual filing or send a fresh source PDF with the intended barcodes.
 3. In WinRxBatchScan, check the processing log for the submitted filename shown in ScanBridge. Open every expected attachment in **Patient → Documents** or **View Written Rx**, as applicable. Use **Confirm WinRx filing** to record that check in ScanBridge. If a submission is interrupted, check the vendor log before sending the PDF by any other route.
 
