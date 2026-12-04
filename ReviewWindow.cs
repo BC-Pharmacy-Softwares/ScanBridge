@@ -19,6 +19,11 @@ internal sealed class ReviewWindow : Form
     private readonly PictureBox preview = new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom,
         BackColor = OffWhite };
     private readonly Label status = new() { AutoSize = true, Padding = new Padding(8) };
+    private readonly Label modeHeading = new()
+    {
+        AutoSize = true, Anchor = AnchorStyles.Left, Font = new Font("Segoe UI Semibold", 22),
+        ForeColor = Aubergine, Margin = new Padding(8, 0, 0, 0)
+    };
     private readonly TextBox details = new() { Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical };
     private readonly ComboBox layout = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 140 };
     private readonly Dictionary<string, (long Size, DateTime Modified)> seen = new(StringComparer.OrdinalIgnoreCase);
@@ -66,7 +71,7 @@ internal sealed class ReviewWindow : Form
         settingsPath = Path.Combine(dataDirectory, "scan-settings.json");
         settings = ScanSettings.Load(settingsPath, store.Incoming);
         timer.Interval = settings.PollSeconds * 1000;
-        Text = $"{AppName} — Filing Preview";
+        UpdateFilingMode();
         Font = new Font("Segoe UI", 10);
         Size = new Size(1250, 820);
         MinimumSize = new Size(1000, 670);
@@ -229,6 +234,7 @@ internal sealed class ReviewWindow : Form
                 imported.Clear();
             }
             settings = dialog.Settings;
+            UpdateFilingMode();
             layout.SelectedIndex = (int)settings.Layout;
             timer.Interval = settings.PollSeconds * 1000;
             status.Text = $"Watching {settings.Incoming}";
@@ -241,18 +247,15 @@ internal sealed class ReviewWindow : Form
         }
     }
 
+    private void UpdateFilingMode()
+    {
+        var mode = string.IsNullOrWhiteSpace(settings.BatchScanIncoming) ? "Scan review" : "WinRx filing";
+        Text = $"{AppName} — {mode}";
+        modeHeading.Text = $"ScanBridge  /  {mode}";
+    }
+
     private Control CreateHeader()
     {
-        var title = new Label
-        {
-            Text = "ScanBridge  /  Filing preview",
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            Font = new Font("Segoe UI Semibold", 22),
-            ForeColor = Aubergine,
-            Margin = new Padding(8, 0, 0, 0)
-        };
-
         var attribution = new Label { Text = "Powered by PharmAid", AutoSize = true, ForeColor = Aubergine };
         var website = new LinkLabel
         {
@@ -295,7 +298,7 @@ internal sealed class ReviewWindow : Form
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        header.Controls.Add(title, 0, 0);
+        header.Controls.Add(modeHeading, 0, 0);
         header.Controls.Add(credits, 1, 0);
         header.Controls.Add(logo, 2, 0);
         return header;
