@@ -8,6 +8,9 @@ internal sealed class WinRxConnectionWindow : Form
     private readonly TextBox database = new() { Text = "winrxdata", Dock = DockStyle.Fill };
     private readonly TextBox username = new() { Dock = DockStyle.Fill };
     private readonly TextBox password = new() { UseSystemPasswordChar = true, Dock = DockStyle.Fill };
+    private readonly TextBox certificateHost = new() { PlaceholderText = "Optional DNS name on the server certificate", Dock = DockStyle.Fill };
+    private readonly TextBox certificatePath = new() { PlaceholderText = "Optional .cer, .der, or .pem file", Dock = DockStyle.Fill };
+    private readonly Button browse = new() { Text = "Browse…", AutoSize = true };
     private readonly Label status = new() { AutoSize = true, MaximumSize = new Size(520, 0) };
     private readonly Button test = new() { Text = "Test connection", AutoSize = true };
     private readonly Button save = new() { Text = "Save & connect", UseMnemonic = false, AutoSize = true };
@@ -19,7 +22,7 @@ internal sealed class WinRxConnectionWindow : Form
         settingsPath = Path.Combine(dataDirectory, "winrx-sql.dat");
         Text = "WinRx SQL connection";
         Font = new Font("Segoe UI", 10);
-        ClientSize = new Size(590, 350);
+        ClientSize = new Size(685, 420);
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MinimizeBox = false;
@@ -27,10 +30,11 @@ internal sealed class WinRxConnectionWindow : Form
         ShowInTaskbar = false;
 
         var table = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(18),
-            ColumnCount = 2, RowCount = 7 };
-        table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 124));
+            ColumnCount = 3, RowCount = 10 };
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 155));
         table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        for (var row = 0; row < 7; row++)
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        for (var row = 0; row < 10; row++)
             table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         AddWide(new Label
         {
@@ -42,12 +46,26 @@ internal sealed class WinRxConnectionWindow : Form
         AddField("Database", database, 2);
         AddField("Username", username, 3);
         AddField("Password", password, 4);
+        AddField("Certificate DNS name", certificateHost, 5);
+        AddField("Server certificate file", certificatePath, 6, span: 1);
+        table.Controls.Add(browse, 2, 6);
+        browse.Click += (_, _) =>
+        {
+            using var dialog = new OpenFileDialog { Filter = "Certificates (*.cer;*.der;*.pem)|*.cer;*.der;*.pem|All files|*.*" };
+            if (dialog.ShowDialog(this) == DialogResult.OK)
+                certificatePath.Text = dialog.FileName;
+        };
+        AddWide(new Label
+        {
+            Text = "Use the certificate DNS name for a trusted certificate with a different name. For a self-signed server, select a copy of its exact certificate from your SQL Server administrator.",
+            AutoSize = true, MaximumSize = new Size(625, 0), Margin = new Padding(3, 4, 3, 8)
+        }, 7);
 
         var controls = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 8, 0, 8) };
         var close = new Button { Text = "Close", DialogResult = DialogResult.Cancel, AutoSize = true };
         controls.Controls.AddRange([test, save, close]);
-        AddWide(controls, 5);
-        AddWide(status, 6);
+        AddWide(controls, 8);
+        AddWide(status, 9);
         Controls.Add(table);
         CancelButton = close;
         test.Click += async (_, _) => await Connect(saveOnSuccess: false);
@@ -63,6 +81,8 @@ internal sealed class WinRxConnectionWindow : Form
                 database.Text = saved.Database;
                 username.Text = saved.Username;
                 password.Text = saved.Password;
+                certificateHost.Text = saved.CertificateHostName ?? "";
+                certificatePath.Text = saved.ServerCertificatePath ?? "";
                 status.Text = "Saved settings loaded. Test the connection to verify access.";
             }
         }
@@ -72,31 +92,36 @@ internal sealed class WinRxConnectionWindow : Form
             status.Text = "Saved settings could not be opened. Enter the connection details again.";
         }
 
-        foreach (var field in new[] { server, database, username, password })
+        foreach (var field in new[] { server, database, username, password, certificateHost, certificatePath })
             field.TextChanged += (_, _) => status.Text = "Settings edited. Test the connection or save and connect.";
+        certificatePath.TextChanged += (_, _) => certificateHost.Enabled = string.IsNullOrWhiteSpace(certificatePath.Text);
+        certificateHost.Enabled = string.IsNullOrWhiteSpace(certificatePath.Text);
 
         void AddWide(Control control, int row)
         {
             table.Controls.Add(control, 0, row);
-            table.SetColumnSpan(control, 2);
+            table.SetColumnSpan(control, 3);
         }
 
-        void AddField(string label, TextBox field, int row)
+        void AddField(string label, TextBox field, int row, int span = 2)
         {
             table.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left }, 0, row);
             field.AccessibleName = label;
             field.Margin = new Padding(3, 4, 3, 6);
             table.Controls.Add(field, 1, row);
+            table.SetColumnSpan(field, span);
         }
     }
 
     private async Task Connect(bool saveOnSuccess)
     {
         busy = true;
-        test.Enabled = save.Enabled = false;
-        server.ReadOnly = database.ReadOnly = username.ReadOnly = password.ReadOnly = true;
+        test.Enabled = save.Enabled = browse.Enabled = false;
+        server.ReadOnly = database.ReadOnly = username.ReadOnly = password.ReadOnly =
+            certificateHost.ReadOnly = certificatePath.ReadOnly = true;
         status.Text = "Connecting to SQL Server…";
-        var settings = new WinRxSqlSettings(server.Text.Trim(), database.Text.Trim(), username.Text.Trim(), password.Text);
+        var settings = new WinRxSqlSettings(server.Text.Trim(), database.Text.Trim(), username.Text.Trim(), password.Text,
+            certificateHost.Text.Trim(), certificatePath.Text.Trim());
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
@@ -112,7 +137,7 @@ internal sealed class WinRxConnectionWindow : Form
             {
                 18456 => "SQL Server rejected the login. Check the username, password, and SQL authentication settings.",
                 4060 => "The database could not be opened. Check its name and the login’s database permissions.",
-                -2146893019 or -2146893022 => "SQL Server certificate validation failed. Check the server name and certificate trust.",
+                -2146893019 or -2146893022 => "SQL Server certificate validation failed. Check the certificate DNS name or choose the exact server certificate file.",
                 -2 => "The connection timed out. Check the server address and network access.",
                 _ => $"SQL Server connection failed (error {error.Number}). Check the server address, network access, and TLS certificate."
             };
@@ -127,8 +152,9 @@ internal sealed class WinRxConnectionWindow : Form
         }
         finally
         {
-            server.ReadOnly = database.ReadOnly = username.ReadOnly = password.ReadOnly = false;
-            test.Enabled = save.Enabled = true;
+            server.ReadOnly = database.ReadOnly = username.ReadOnly = password.ReadOnly =
+                certificateHost.ReadOnly = certificatePath.ReadOnly = false;
+            test.Enabled = save.Enabled = browse.Enabled = true;
             busy = false;
         }
     }

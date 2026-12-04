@@ -1,17 +1,19 @@
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
 
 namespace ScanBridge;
 
-internal sealed record WinRxSqlSettings(string Server, string Database, string Username, string Password)
+internal sealed record WinRxSqlSettings(string Server, string Database, string Username, string Password,
+    string? CertificateHostName = null, string? ServerCertificatePath = null)
 {
     internal SqlConnectionStringBuilder BuildConnection()
     {
         if (new[] { Server, Database, Username, Password }.Any(string.IsNullOrWhiteSpace))
             throw new InvalidOperationException("Enter the SQL Server, database, username, and password.");
 
-        return new SqlConnectionStringBuilder
+        var connection = new SqlConnectionStringBuilder
         {
             DataSource = Server.Trim(),
             InitialCatalog = Database.Trim(),
@@ -25,6 +27,25 @@ internal sealed record WinRxSqlSettings(string Server, string Database, string U
             ConnectTimeout = 6,
             ApplicationName = "ScanBridge"
         };
+        if (!string.IsNullOrWhiteSpace(ServerCertificatePath))
+        {
+            if (!Path.IsPathFullyQualified(ServerCertificatePath))
+                throw new InvalidOperationException("Choose the full path to the SQL Server certificate file.");
+            try
+            {
+                using var certificate = X509CertificateLoader.LoadCertificateFromFile(ServerCertificatePath);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException)
+            {
+                throw new InvalidOperationException("The SQL Server certificate file could not be read. Choose a valid CER, DER, or PEM certificate.", error);
+            }
+            connection.ServerCertificate = ServerCertificatePath;
+        }
+        else if (!string.IsNullOrWhiteSpace(CertificateHostName))
+        {
+            connection.HostNameInCertificate = CertificateHostName.Trim();
+        }
+        return connection;
     }
 
     public async Task TestAsync(CancellationToken cancellationToken)
