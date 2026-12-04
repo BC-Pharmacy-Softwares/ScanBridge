@@ -145,7 +145,35 @@ internal sealed class SettingsWindow : Form
             using var dialog = new WinRxConnectionWindow(dataDirectory);
             dialog.ShowDialog(this);
         };
-        AddField("Prescription lookup", sql, 16);
+        var checkFiling = new Button { Text = "Check direct filing…", AutoSize = true };
+        checkFiling.Click += async (_, _) =>
+        {
+            checkFiling.Enabled = false;
+            try
+            {
+                var profile = WinRxSqlSettings.Load(Path.Combine(dataDirectory, "winrx-sql.dat"))
+                    ?? throw new InvalidOperationException("Save a WinRx SQL connection first.");
+                var root = string.IsNullOrWhiteSpace(pdfStorage.Text) ? null :
+                    ScanSettings.NormalizeStorageRoot(FullFolder(pdfStorage.Text));
+                var storage = root is null ? "PDF Storage: choose the WinRx PDF root." :
+                    Directory.Exists(root) ? $@"PDF Storage: reachable. Filed PDFs go under {root}\BatchScan\YYYY-MM." :
+                    $"PDF Storage: folder unavailable ({root}).";
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                var results = await DirectWinRxFiling.CheckSetupAsync(profile, timeout.Token);
+                if (!IsDisposed)
+                    MessageBox.Show(this, string.Join(Environment.NewLine + Environment.NewLine, results.Prepend(storage)),
+                        "Direct filing check");
+            }
+            catch (Exception error)
+            {
+                if (!IsDisposed)
+                    MessageBox.Show(this, error.Message, "Direct filing check");
+            }
+            finally { if (!IsDisposed) checkFiling.Enabled = true; }
+        };
+        var connectionActions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
+        connectionActions.Controls.AddRange([sql, checkFiling]);
+        AddField("WinRx connection", connectionActions, 16);
         var body = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
         body.Controls.Add(panel);
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true,

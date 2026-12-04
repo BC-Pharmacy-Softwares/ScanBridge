@@ -32,6 +32,8 @@ This build uses the desktop session for intake. ScanBridge supports direct filin
 3. ScanBridge saves the reviewed pages under `BatchScan\YYYY-MM`, registers the relative paths in WinRx, and reads back the links and PDF bytes. Open the resulting attachment under **View Written Rx** or **Patient → Documents** to confirm it in WinRx, then choose **Confirm WinRx filing**.
 4. If filing is interrupted, retry the same batch with the same SQL and storage settings. ScanBridge reuses the prepared PDF and existing matching attachment records.
 
+**Settings → Check direct filing** checks whether PDF Storage is reachable and whether the selected SQL login has the expected attachment schema and permissions. It reads metadata without filing a document. ScanBridge verifies and saves the PDF first, fills unmapped writable text columns with empty strings, and leaves unknown numeric and date fields to their schema defaults. A required field with no known mapping stops filing before a PDF is copied into WinRx storage.
+
 ### Send a batch to live WinRx processing
 
 1. In **Settings → Filing method**, choose **Send through WinRxBatchScan** to use the vendor handoff or **Review and export only** to keep filing off. When using the handoff, enter the **Batch Scan Input Folder** shown in WinRxBatchScan. Keep it separate from scanner input, manual review, and PDF Storage. In WinRxBatchScan, choose the mode that matches the scanner and confirm that existing attachments are handled as intended, such as by using its Append setting.
