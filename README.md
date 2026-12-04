@@ -6,7 +6,9 @@ Powered by [PharmAid](https://www.pharmaid.ca/). The logos and icons extracted f
 
 ## Run the preview app
 
-Open `ScanBridge.exe` from the published Windows x64 folder. Keep the other published files beside the executable. The self-contained build includes the .NET runtime.
+Download the Windows x64 **Setup.exe** from [GitHub Releases](https://github.com/BC-Pharmacy-Softwares/ScanBridge/releases/latest). Setup creates a **ScanBridge** desktop shortcut and Start menu entry for your Windows account. To remove it, exit ScanBridge from its tray menu and uninstall **ScanBridge** in Windows **Installed apps**. Uninstall keeps the queue, archived originals, and settings in your local app data.
+
+The release also includes a portable Windows x64 executable. Both builds include the .NET runtime.
 
 Closing or minimizing the main window sends ScanBridge to the Windows notification area and keeps automatic intake running. Double-click its icon or choose **Open ScanBridge** from the icon menu to reopen it. Choose **Exit ScanBridge** to stop after any active import or scan finishes.
 
@@ -29,7 +31,7 @@ Open **Settings → WinRx SQL connection** and enter the SQL Server instance, da
 
 If the certificate is trusted but uses a different DNS name, enter its name in **Certificate DNS name**. If your SQL Server uses a self-signed certificate, choose the exact public certificate provided by your SQL Server administrator in **Server certificate file**. ScanBridge checks the presented certificate against that file. Update the saved path or file when the server certificate changes.
 
-**Trust server certificate (Pharmacy POS compatibility)** keeps SQL encryption enabled and skips server identity verification. It is off by default. Use it for a trusted WinRx server with the same certificate setup as Pharmacy POS.
+**Trust server certificate** keeps SQL encryption enabled and skips server identity verification. It is off by default. Use it only for a WinRx server you know and trust.
 
 **Check Rx in WinRx** uses the number inside an `R…A` barcode to count matches in `dbo.RX`. It shows the complete barcode and leaves location confirmation to staff.
 
@@ -41,6 +43,13 @@ With the .NET 10 SDK installed, run:
 
 ```powershell
 dotnet publish -c Release -r win-x64 --self-contained -o artifacts/ScanBridge
+```
+
+To build Setup, publish a single-file executable and pass its absolute path to [NSIS](https://nsis.sourceforge.io/Download). Run these commands from the repository root with `makensis.exe` on your PATH.
+
+```powershell
+dotnet publish -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:IncludeAllContentForSelfExtract=true -o artifacts/portable
+makensis.exe "/DPORTABLE_EXE=$PWD\artifacts\portable\ScanBridge.exe" "/DOUTPUT_EXE=$PWD\artifacts\ScanBridge-Setup.exe" installer\ScanBridge.nsi
 ```
 
 ## Workflow

@@ -13,7 +13,7 @@ internal sealed class WinRxConnectionWindow : Form
     private readonly Button browse = new() { Text = "Browse…", AutoSize = true };
     private readonly CheckBox trustServerCertificate = new()
     {
-        Text = "Trust server certificate (Pharmacy POS compatibility)",
+        Text = "Trust server certificate",
         AutoSize = true
     };
     private readonly Label status = new() { AutoSize = true, MaximumSize = new Size(520, 0) };
@@ -63,7 +63,7 @@ internal sealed class WinRxConnectionWindow : Form
         AddWide(trustServerCertificate, 7);
         AddWide(new Label
         {
-            Text = "Compatibility mode encrypts the connection and skips server identity verification. Use it only for a WinRx server you know and trust.",
+            Text = "Trusting the server certificate keeps the connection encrypted and skips server identity verification. Use it only for a WinRx server you know and trust.",
             AutoSize = true, MaximumSize = new Size(625, 0), Margin = new Padding(3, 4, 3, 8)
         }, 8);
 
@@ -159,7 +159,7 @@ internal sealed class WinRxConnectionWindow : Form
             {
                 18456 => "SQL Server rejected the login. Check the username, password, and SQL authentication settings.",
                 4060 => "The database could not be opened. Check its name and the login’s database permissions.",
-                -2146893019 or -2146893022 => "SQL Server certificate validation failed. Use the certificate settings or select Pharmacy POS compatibility for your trusted WinRx server.",
+                -2146893019 or -2146893022 => "SQL Server certificate validation failed. Check the certificate settings or select Trust server certificate for your trusted WinRx server.",
                 -2 => "The connection timed out. Check the server address and network access.",
                 _ => $"SQL Server connection failed (error {error.Number}). Check the server address, network access, and TLS certificate."
             };
