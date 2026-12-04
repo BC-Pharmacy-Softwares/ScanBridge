@@ -12,7 +12,10 @@ internal sealed class ReviewWindow : Form
     private readonly string settingsPath;
     private ScanSettings settings;
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 2500 };
-    private readonly ListBox batches = new() { Dock = DockStyle.Fill };
+    private readonly ListBox batches = new() { Dock = DockStyle.Fill, HorizontalScrollbar = true };
+    private readonly ComboBox queueFilter = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150,
+        AccessibleName = "Batch queue filter" };
+    private readonly Label queueCount = new() { AutoSize = true, Margin = new Padding(8, 6, 0, 0) };
     private readonly ListBox pages = new() { Dock = DockStyle.Fill };
     private readonly ListBox documents = new() { Dock = DockStyle.Fill };
     private readonly ListBox audit = new() { Dock = DockStyle.Fill };
@@ -36,9 +39,11 @@ internal sealed class ReviewWindow : Form
     private FormWindowState restoreState = FormWindowState.Normal;
     private long previewRevision;
 
-    private sealed record BatchChoice(Batch Batch)
+    private sealed record BatchChoice(Batch Batch, bool ShowAttention)
     {
-        public override string ToString() => $"#{Batch.Id}  {Batch.Name}  ·  {Batch.State}";
+        public override string ToString() => ShowAttention
+            ? $"#{Batch.Id}  {Batch.AttentionReason}  ·  {Batch.Name}"
+            : $"#{Batch.Id}  {Batch.Name}  ·  {Batch.State}";
     }
 
     private sealed record PageChoice(Page Page)
@@ -113,7 +118,7 @@ internal sealed class ReviewWindow : Form
         left.RowStyles.Add(new RowStyle(SizeType.Percent, 27));
         left.RowStyles.Add(new RowStyle(SizeType.Percent, 22));
         left.RowStyles.Add(new RowStyle(SizeType.Percent, 19));
-        left.Controls.Add(Section("Batch queue", batches), 0, 0);
+        left.Controls.Add(Section("Batch queue", CreateBatchQueue()), 0, 0);
         left.Controls.Add(Section("Scanned pages", pages), 0, 1);
         left.Controls.Add(Section("Proposed documents", documents), 0, 2);
         left.Controls.Add(Section("Review notes", details), 0, 3);
@@ -211,6 +216,21 @@ internal sealed class ReviewWindow : Form
         Show();
         WindowState = restoreState;
         Activate();
+    }
+
+    private Control CreateBatchQueue()
+    {
+        queueFilter.Items.AddRange(["All batches", "Needs attention"]);
+        queueFilter.SelectedIndex = 0;
+        queueFilter.SelectedIndexChanged += (_, _) => Reload();
+        var filters = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false };
+        filters.Controls.AddRange([queueFilter, queueCount]);
+        var queue = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        queue.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        queue.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        queue.Controls.Add(filters, 0, 0);
+        queue.Controls.Add(batches, 0, 1);
+        return queue;
     }
 
     private void RequestExit()
@@ -451,11 +471,15 @@ internal sealed class ReviewWindow : Form
     {
         id ??= Selected?.Id;
         var all = store.Batches();
-        if (batches.Items.Cast<BatchChoice>().Select(item => (item.Batch.Id, item.Batch.Revision))
-            .SequenceEqual(all.Select(batch => (batch.Id, batch.Revision))))
+        var attention = all.Where(batch => batch.AttentionReason is not null).ToList();
+        var filterAttention = queueFilter.SelectedIndex == 1;
+        var visible = filterAttention ? attention : all;
+        queueCount.Text = filterAttention ? $"{attention.Count} of {all.Count}" : $"{attention.Count} need attention";
+        if (batches.Items.Cast<BatchChoice>().Select(item => (item.Batch.Id, item.Batch.Revision, item.ShowAttention))
+            .SequenceEqual(visible.Select(batch => (batch.Id, batch.Revision, filterAttention))))
             return;
-        batches.DataSource = all.Select(batch => new BatchChoice(batch)).ToList();
-        var match = all.FindIndex(batch => batch.Id == id);
+        batches.DataSource = visible.Select(batch => new BatchChoice(batch, filterAttention)).ToList();
+        var match = visible.FindIndex(batch => batch.Id == id);
         if (match >= 0)
             batches.SelectedIndex = match;
         ShowBatch();
@@ -468,9 +492,13 @@ internal sealed class ReviewWindow : Form
         pages.DataSource = review?.Pages.Select(page => new PageChoice(page)).ToList();
         documents.DataSource = review?.Documents.Select(document => new DocumentChoice(document)).ToList();
         ShowBatchAudit(batch?.Id);
-        details.Text = batch?.Error ?? (review is null ? "" : review.Issues.Length == 0
-            ? "No automatic grouping issues. Confirm the pages and proposed links."
-            : string.Join(Environment.NewLine, review.Issues));
+        details.Text = batch?.State switch
+        {
+            QueueStore.HandoffPending or QueueStore.HandoffSubmitted => batch.AttentionReason,
+            _ => batch?.Error ?? (review is null ? "" : review.Issues.Length == 0
+                ? "No automatic grouping issues. Confirm the pages and proposed links."
+                : string.Join(Environment.NewLine, review.Issues))
+        };
         actions[0].Enabled = batch?.State == "Scan failed";
         var editable = batch?.State is "Needs review" or "Reviewed";
         foreach (var button in actions.Skip(1).Take(5))

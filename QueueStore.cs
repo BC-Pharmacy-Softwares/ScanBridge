@@ -139,7 +139,17 @@ internal sealed record Review(Page[] Pages, Document[] Documents, string[] Issue
     }
 }
 
-internal sealed record Batch(long Id, string Name, string Hash, string State, string? Error, Review? Review, int Revision);
+internal sealed record Batch(long Id, string Name, string Hash, string State, string? Error, Review? Review, int Revision)
+{
+    public string? AttentionReason => State switch
+    {
+        "Scan failed" => "Scan failed",
+        "Needs review" => Review?.Issues.FirstOrDefault() ?? "Review proposed links",
+        QueueStore.HandoffPending => "Check the WinRxBatchScan log before resending",
+        QueueStore.HandoffSubmitted => "Open the attachments in WinRx to confirm filing",
+        _ => null
+    };
+}
 internal sealed record AuditEntry(long Id, long BatchId, DateTimeOffset Time, string Actor, string Action);
 
 internal sealed class QueueStore

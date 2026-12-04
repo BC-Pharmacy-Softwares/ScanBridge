@@ -6,11 +6,13 @@ Powered by [PharmAid](https://www.pharmaid.ca/). The logos and icons extracted f
 
 ## Run the preview app
 
-Download the Windows x64 **Setup.exe** from [GitHub Releases](https://github.com/BC-Pharmacy-Softwares/ScanBridge/releases/latest). Setup creates a **ScanBridge** desktop shortcut and Start menu entry for your Windows account. To remove it, exit ScanBridge from its tray menu and uninstall **ScanBridge** in Windows **Installed apps**. Uninstall keeps the queue, archived originals, and settings in your local app data.
+Download the Windows x64 **Installer.exe** from [GitHub Releases](https://github.com/BC-Pharmacy-Softwares/ScanBridge/releases/latest). The installer creates a **ScanBridge** desktop shortcut and Start menu entry for your Windows account. To remove it, exit ScanBridge from its tray menu and uninstall **ScanBridge** in Windows **Installed apps**. Uninstall keeps the queue, archived originals, and settings in your local app data.
 
-The release also includes a portable Windows x64 executable. Both builds include the .NET runtime.
+The **Portable.exe** runs directly from wherever you download it. Both builds include the .NET runtime.
 
 Open **Audit log** on the main toolbar to see events across all batches. Search by batch number, Windows user, or event text. The selected batch also has its own **Audit history** below the preview.
+
+In **Batch queue**, select **Needs attention** to see failed scans, batches awaiting review, and submissions that still need WinRx confirmation. The list shows the reason beside the batch number. Switch to **All batches** to see completed work.
 
 Closing or minimizing the main window sends ScanBridge to the Windows notification area and keeps automatic intake running. Double-click its icon or choose **Open ScanBridge** from the icon menu to reopen it. Choose **Exit ScanBridge** to stop after any active import or scan finishes.
 
@@ -51,7 +53,7 @@ To build Setup, publish a single-file executable and pass its absolute path to [
 
 ```powershell
 dotnet publish -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:IncludeAllContentForSelfExtract=true -o artifacts/portable
-makensis.exe "/DPORTABLE_EXE=$PWD\artifacts\portable\ScanBridge.exe" "/DOUTPUT_EXE=$PWD\artifacts\ScanBridge-Setup.exe" installer\ScanBridge.nsi
+makensis.exe "/DPORTABLE_EXE=$PWD\artifacts\portable\ScanBridge.exe" "/DOUTPUT_EXE=$PWD\artifacts\ScanBridge-Windows-x64-Installer.exe" installer\ScanBridge.nsi
 ```
 
 ## Workflow
