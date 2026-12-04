@@ -43,7 +43,7 @@ internal sealed record Document(int[] Pages, string[] ProposedLabels, string Des
     [JsonIgnore]
     public bool IsPatientDocumentOnly => PatientLinks.Length > 0 && OtherLabels.Length == 0;
 }
-internal sealed record Review(Page[] Pages, Document[] Documents, string[] Issues)
+internal sealed record Review(Page[] Pages, Document[] Documents, string[] Issues, FilingIntent? Filing = null)
 {
     public static Review Group(Page[] pages, Layout layout)
     {
@@ -149,6 +149,8 @@ internal sealed record Batch(long Id, string Name, string Hash, string State, st
         "Needs review" => Review?.Issues.FirstOrDefault() ?? "Review proposed links",
         QueueStore.HandoffPending => "Check the WinRxBatchScan log before resending",
         QueueStore.HandoffSubmitted => "Open the attachments in WinRx to confirm filing",
+        QueueStore.DirectPending => "Retry direct filing or check the WinRx attachment records",
+        QueueStore.DirectFiled => "Open the attachments in WinRx to confirm filing",
         _ => null
     };
 }
@@ -159,7 +161,10 @@ internal sealed class QueueStore
     public const string HandoffPending = "Submission needs verification";
     public const string HandoffSubmitted = "Submitted to WinRxBatchScan";
     public const string HandoffConfirmed = "Filing confirmed by staff";
+    public const string DirectPending = "Direct filing needs verification";
+    public const string DirectFiled = "Direct filing read back";
     private readonly string originals;
+    private readonly string prepared;
     private readonly string connectionString;
     public string Incoming { get; }
 
@@ -167,6 +172,7 @@ internal sealed class QueueStore
     {
         Incoming = Directory.CreateDirectory(Path.Combine(root, "Incoming")).FullName;
         originals = Directory.CreateDirectory(Path.Combine(root, "Originals")).FullName;
+        prepared = Directory.CreateDirectory(Path.Combine(root, "Prepared")).FullName;
         connectionString = new SqliteConnectionStringBuilder { DataSource = Path.Combine(root, "queue.db") }.ToString();
 
         using var db = Open();
@@ -217,6 +223,14 @@ internal sealed class QueueStore
     }
 
     public string Original(string hash) => Path.Combine(originals, hash + ".pdf");
+
+    public string PrepareFilingPdf(string hash, FilingDocument document)
+    {
+        var path = Path.Combine(prepared, Path.GetFileName(document.RelativePath));
+        if (!File.Exists(path))
+            PdfScanner.Export(Original(hash), document.Pages, path);
+        return path;
+    }
 
     public static bool IsFreshScanName(string name) =>
         !System.Text.RegularExpressions.Regex.IsMatch(name, @"^\d{7,}_.+_P\d{3,}\.pdf$",

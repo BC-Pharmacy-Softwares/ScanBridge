@@ -36,6 +36,7 @@ internal sealed class ReviewWindow : Form
     private int incomingFileCount;
     private readonly List<Button> actions = [];
     private readonly Button submitButton;
+    private readonly Button directFilingButton;
     private readonly Button confirmFilingButton;
     private bool busy;
     private bool refreshRequested;
@@ -138,8 +139,10 @@ internal sealed class ReviewWindow : Form
         reviewActions.Controls.Add(ReviewButton("Export proposed PDF", ExportDocument));
         reviewActions.Controls.Add(ReviewButton("Check Rx in WinRx", async () => await CheckPrescriptions()));
         submitButton = Button("Send to WinRxBatchScan…", async () => await SubmitBatch());
+        directFilingButton = Button("File reviewed batch in WinRx…", async () => await FileDirect());
         confirmFilingButton = Button("Confirm WinRx filing…", () => Run(ConfirmWinRxFiling));
         reviewActions.Controls.Add(submitButton);
+        reviewActions.Controls.Add(directFilingButton);
         reviewActions.Controls.Add(confirmFilingButton);
 
         var right = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
@@ -289,7 +292,7 @@ internal sealed class ReviewWindow : Form
 
     private void UpdateFilingMode()
     {
-        var mode = settings.BatchScanFilingEnabled ? "WinRx filing" : "Scan review";
+        var mode = settings.DirectWinRxFiling || settings.BatchScanFilingEnabled ? "WinRx filing" : "Scan review";
         Text = $"{AppName} — {mode}";
         modeHeading.Text = $"ScanBridge  /  {mode}";
     }
@@ -565,7 +568,8 @@ internal sealed class ReviewWindow : Form
         ShowBatchAudit(batch?.Id);
         details.Text = batch?.State switch
         {
-            QueueStore.HandoffPending or QueueStore.HandoffSubmitted => batch.AttentionReason,
+            QueueStore.HandoffPending or QueueStore.HandoffSubmitted or QueueStore.DirectPending or QueueStore.DirectFiled =>
+                batch.Error ?? batch.AttentionReason,
             _ => batch?.Error ?? (review is null ? "" : review.Issues.Length == 0
                 ? "No automatic grouping issues. Confirm the pages and proposed links."
                 : string.Join(Environment.NewLine, review.Issues))
@@ -577,7 +581,10 @@ internal sealed class ReviewWindow : Form
         foreach (var button in actions.Skip(6))
             button.Enabled = review is not null;
         submitButton.Enabled = editable && review is not null && settings.BatchScanFilingEnabled;
-        confirmFilingButton.Enabled = batch?.State is QueueStore.HandoffPending or QueueStore.HandoffSubmitted;
+        submitButton.Visible = settings.BatchScanFilingEnabled;
+        directFilingButton.Visible = settings.DirectWinRxFiling;
+        directFilingButton.Enabled = settings.DirectWinRxFiling && batch?.State is "Reviewed" or QueueStore.DirectPending;
+        confirmFilingButton.Enabled = batch?.State is QueueStore.HandoffPending or QueueStore.HandoffSubmitted or QueueStore.DirectFiled;
         if (review is null)
             ClearPreview();
     }
@@ -629,7 +636,7 @@ internal sealed class ReviewWindow : Form
 
     private void ConfirmWinRxFiling()
     {
-        if (Selected is not { State: QueueStore.HandoffPending or QueueStore.HandoffSubmitted } batch)
+        if (Selected is not { State: QueueStore.HandoffPending or QueueStore.HandoffSubmitted or QueueStore.DirectFiled } batch)
             return;
         if (MessageBox.Show(this,
             "Mark this batch as filed only after every expected attachment opens in WinRx under its intended patient or prescription.",
@@ -637,6 +644,84 @@ internal sealed class ReviewWindow : Form
             return;
         Save(batch, batch.Review!, "Staff confirmed the attachments open in WinRx", QueueStore.HandoffConfirmed);
         status.Text = "WinRx filing confirmed by staff.";
+    }
+
+    private async Task FileDirect()
+    {
+        if (busy || exitRequested || !settings.DirectWinRxFiling ||
+            Selected is not { State: "Reviewed" or QueueStore.DirectPending, Review: { } review } batch)
+            return;
+
+        busy = true;
+        Batch? pending = null;
+        try
+        {
+            var profile = WinRxSqlSettings.Load(Path.Combine(dataDirectory, "winrx-sql.dat"))
+                ?? throw new InvalidOperationException("Save a working WinRx SQL connection in Settings first.");
+            if (string.IsNullOrWhiteSpace(settings.PdfStorage))
+                throw new InvalidOperationException("Set PDF Storage to your WinRx PDF root in Settings.");
+            settings.ValidatePdfStorageSeparation();
+            var root = ScanSettings.NormalizeStorageRoot(Path.GetFullPath(settings.PdfStorage));
+            if (!Directory.Exists(root))
+                throw new DirectoryNotFoundException("The configured PDF Storage root is unavailable.");
+
+            var intent = review.Filing ?? new FilingIntent(root, profile.Server.Trim(), profile.Database.Trim(),
+                DateTime.Now.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture));
+            if (!string.Equals(intent.Root, root, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(intent.Server, profile.Server.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(intent.Database, profile.Database.Trim(), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Restore the original PDF Storage and SQL destination before retrying this batch.");
+
+            var documents = DirectWinRxFiling.Plan(batch, review, intent);
+            var existingFileWarning = QueueStore.IsFreshScanName(batch.Name) ? "" :
+                "\n\nThis filename resembles a WinRx export. Check the intended attachments are missing before continuing.";
+            if (MessageBox.Show(this, $"File {documents.Length} reviewed PDF(s) in WinRx for " +
+                $"{documents.Sum(document => document.Links.Length)} destination(s)?\n\n" +
+                $"PDF storage: {root}\nDatabase: {intent.Server} / {intent.Database}{existingFileWarning}",
+                "File reviewed batch in WinRx", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK ||
+                exitRequested)
+                return;
+
+            review = review with { Filing = intent };
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            if (batch.State == "Reviewed")
+            {
+                status.Text = "Verifying reviewed destinations in WinRx…";
+                await DirectWinRxFiling.PreflightAsync(profile, documents, timeout.Token);
+                if (exitRequested)
+                    return;
+                store.Save(batch, QueueStore.DirectPending, review, "Started direct WinRx filing");
+                pending = batch with { State = QueueStore.DirectPending, Review = review, Revision = batch.Revision + 1 };
+            }
+            else
+            {
+                pending = batch;
+                store.RecordEvent(batch.Id, "Retried direct WinRx filing");
+            }
+            status.Text = "Filing reviewed PDFs and verifying WinRx links…";
+            await Task.Run(() => DirectWinRxFiling.FileAsync(store, batch, intent, documents, profile, timeout.Token));
+            store.Save(pending, QueueStore.DirectFiled, review,
+                $"Read back {documents.Sum(document => document.Links.Length)} WinRx attachment link(s) and their PDFs");
+            if (!IsDisposed)
+                status.Text = "WinRx links and PDFs verified. Open the documents in WinRx for the final check.";
+        }
+        catch (Exception error)
+        {
+            var message = error.Message;
+            if (pending is not null)
+            {
+                try { store.Save(pending, QueueStore.DirectPending, review, "Direct WinRx filing needs verification", message); }
+                catch (Exception auditError) { message += $" Audit update failed: {auditError.Message}"; }
+            }
+            if (!IsDisposed)
+                status.Text = message;
+        }
+        finally
+        {
+            if (!IsDisposed && !exitRequested)
+                Reload(batch.Id);
+            FinishWork();
+        }
     }
 
     private void ClearPreview()
@@ -682,8 +767,13 @@ internal sealed class ReviewWindow : Form
         Reload(batch.Id);
     }
 
-    private static Document BuildDocument(int[] numbers, Page[] source, Document? existing = null) =>
-        new(numbers, numbers.SelectMany(number => source[number - 1].Barcodes).Distinct().ToArray(), existing?.Destinations ?? "");
+    private static Document BuildDocument(int[] numbers, Page[] source, Document? existing = null)
+    {
+        var labels = numbers.SelectMany(number => source[number - 1].Barcodes).Distinct().ToArray();
+        var preserveLinks = existing is not null && numbers.SequenceEqual(existing.Pages) &&
+            new HashSet<string>(labels, StringComparer.Ordinal).SetEquals(existing.ProposedLabels);
+        return new Document(numbers, labels, preserveLinks ? existing!.Destinations : "");
+    }
 
     private void Correct()
     {

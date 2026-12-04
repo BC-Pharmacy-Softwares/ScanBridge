@@ -4,7 +4,8 @@ using System.Text.Json.Serialization;
 namespace ScanBridge;
 
 internal sealed record ScanSettings(string Incoming, string ReviewFolder, string? PdfStorage,
-    Layout Layout, int PollSeconds, bool OmitBlankBacks, string? BatchScanIncoming = null, bool? UseBatchScan = null)
+    Layout Layout, int PollSeconds, bool OmitBlankBacks, string? BatchScanIncoming = null, bool? UseBatchScan = null,
+    bool DirectWinRxFiling = false)
 {
     [JsonIgnore]
     public bool BatchScanFilingEnabled => UseBatchScan ?? !string.IsNullOrWhiteSpace(BatchScanIncoming);
@@ -119,8 +120,8 @@ internal sealed class SettingsWindow : Form
 
         AddHeading("WinRx filing", 7);
         var filing = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
-        filing.Items.AddRange(["Review and export only", "Send through WinRxBatchScan"]);
-        filing.SelectedIndex = settings.BatchScanFilingEnabled ? 1 : 0;
+        filing.Items.AddRange(["Review and export only", "Send through WinRxBatchScan", "File directly in WinRx"]);
+        filing.SelectedIndex = settings.DirectWinRxFiling ? 2 : settings.BatchScanFilingEnabled ? 1 : 0;
         AddField("Filing method", filing, 8);
         var filingHelp = AddHelp("", 9);
         var batchScan = FolderField("WinRxBatchScan input", settings.BatchScanIncoming ?? "", 10);
@@ -174,8 +175,10 @@ internal sealed class SettingsWindow : Form
                 if (sendToWinRx && string.IsNullOrWhiteSpace(batchScan.Text))
                     throw new InvalidOperationException("Choose the input folder watched by WinRxBatchScan.");
                 var updated = new ScanSettings(inputPath, reviewPath, storagePath, (Layout)mode.SelectedIndex,
-                    (int)seconds.Value, blank.Checked, destination, sendToWinRx);
+                    (int)seconds.Value, blank.Checked, destination, sendToWinRx, filing.SelectedIndex == 2);
                 updated.ValidatePdfStorageSeparation();
+                if (updated.DirectWinRxFiling && string.IsNullOrEmpty(storagePath))
+                    throw new InvalidOperationException("Set PDF Storage to the WinRx PDF root before selecting direct filing.");
                 if (sendToWinRx)
                     updated.ValidateBatchScanIncoming(requireAvailable: false);
                 updated.Save(settingsPath);
@@ -191,9 +194,12 @@ internal sealed class SettingsWindow : Form
             foreach (var field in filingFields)
                 field.Visible = enabled;
             batchScanHelp.Visible = enabled;
-            filingHelp.Text = enabled
-                ? "Choose Send to WinRxBatchScan on a batch when it is ready for filing."
-                : "ScanBridge reads barcodes and exports PDFs for review. Filing is off.";
+            filingHelp.Text = filing.SelectedIndex switch
+            {
+                2 => "Review the links, then choose File reviewed batch in WinRx. Uses PDF Storage and the saved WinRx SQL connection.",
+                1 => "Choose Send to WinRxBatchScan on a batch when it is ready for filing.",
+                _ => "ScanBridge reads barcodes and exports PDFs for review. Filing is off."
+            };
         }
 
         void AddHeading(string text, int row)

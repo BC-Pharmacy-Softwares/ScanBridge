@@ -23,7 +23,14 @@ Closing or minimizing the main window sends ScanBridge to the Windows notificati
 3. Review the pages, correct labels, regroup or exclude pages, and enter each proposed link as a location code and prescription number. Enter multiple links on separate lines for pages shared by prescriptions.
 4. Use **Export proposed PDF** to copy the selected document's original pages to the review folder. Several proposed links can refer to the same document. Mark the batch reviewed after confirming the proposed links. The queue, archived copies, review decisions, and audit history stay under `%LOCALAPPDATA%\ScanBridge`.
 
-This build uses the desktop session for intake. WinRxBatchScan handles live attachment registration for submitted batches. ScanBridge can record staff verification in WinRx. Direct SQL attachment registration, automated read-back verification, Windows service deployment, and a live scanner pilot remain implementation milestones.
+This build uses the desktop session for intake. ScanBridge supports direct filing for Written Rx and RCPT patient documents. The optional WinRxBatchScan handoff remains available for original scans.
+
+### File reviewed PDFs directly in WinRx
+
+1. Set **PDF Storage** to the PDF root WinRx reads. Under **Filing method**, choose **File directly in WinRx** and save your WinRx SQL connection. Direct filing requires access to the PDF folder and SQL permission to read the destinations and register attachment records.
+2. Review the pages and correct their labels or grouping as needed. For Written Rx documents, use **Edit proposed links** to confirm each location and Rx number. For an RCPT patient document, confirm the proposed PHN. Choose **Mark reviewed**, then **File reviewed batch in WinRx**.
+3. ScanBridge saves the reviewed pages under `BatchScan\YYYY-MM`, registers the relative paths in WinRx, and reads back the links and PDF bytes. Open the resulting attachment under **View Written Rx** or **Patient → Documents** to confirm it in WinRx, then choose **Confirm WinRx filing**.
+4. If filing is interrupted, retry the same batch with the same SQL and storage settings. ScanBridge reuses the prepared PDF and existing matching attachment records.
 
 ### Send a batch to live WinRx processing
 
