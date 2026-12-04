@@ -8,6 +8,8 @@ Powered by [PharmAid](https://www.pharmaid.ca/). The logos and icons extracted f
 
 Open `ScanBridge.exe` from the published Windows x64 folder. Keep the other published files beside the executable. The self-contained build includes the .NET runtime.
 
+Closing or minimizing the main window sends ScanBridge to the Windows notification area and keeps automatic intake running. Double-click its icon or choose **Open ScanBridge** from the icon menu to reopen it. Choose **Exit ScanBridge** to stop after any active import or scan finishes.
+
 1. Open **Settings** to choose the batch intake folder, review export folder, default scan layout, and polling interval. Select **Import PDFs**, or use **Open Incoming folder** and copy a batch PDF there. Automatic intake runs while the app is open. Use a unique filename per incoming batch.
 2. Select a batch and page to preview the scan. ScanBridge reads Code 39 and Code 128 labels, checks small rotations for tilted labels, and proposes groups. Duplex pairs follow the physical scan order. The optional blank-back check excludes nearly white reverse pages from proposed documents and preserves them in the archived original. Restore a page from the review screen if needed. First/last mode expects a matching label at both ends of each group and flags questionable boundaries.
 3. Review the pages, correct labels, regroup or exclude pages, and enter each proposed link as a location code and prescription number. Enter multiple links on separate lines for pages shared by prescriptions.

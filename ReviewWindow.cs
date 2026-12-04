@@ -24,6 +24,8 @@ internal sealed class ReviewWindow : Form
     private readonly Dictionary<string, (long Size, DateTime Modified)> imported = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<Button> actions = [];
     private bool busy;
+    private bool exitRequested;
+    private FormWindowState restoreState = FormWindowState.Normal;
     private long previewRevision;
 
     private sealed record BatchChoice(Batch Batch)
@@ -71,7 +73,6 @@ internal sealed class ReviewWindow : Form
         using (var embeddedIcon = new Icon(iconStream))
             Icon = (Icon)embeddedIcon.Clone();
         var windowIcon = Icon;
-        Disposed += (_, _) => windowIcon.Dispose();
 
         var heading = CreateHeader();
         var toolbar = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Padding = new Padding(5) };
@@ -135,22 +136,69 @@ internal sealed class ReviewWindow : Form
         batches.SelectedIndexChanged += (_, _) => ShowBatch();
         pages.SelectedIndexChanged += async (_, _) => await ShowPage();
         timer.Tick += async (_, _) => await ProcessQueue();
-        Shown += async (_, _) => await ProcessQueue();
+
+        var trayMenu = new ContextMenuStrip();
+        trayMenu.Items.Add("Open ScanBridge", null, (_, _) => RestoreFromTray());
+        trayMenu.Items.Add("Exit ScanBridge", null, (_, _) => RequestExit());
+        var trayIcon = new NotifyIcon { Icon = windowIcon, Text = "ScanBridge", ContextMenuStrip = trayMenu };
+        trayIcon.MouseDoubleClick += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left)
+                RestoreFromTray();
+        };
+        Shown += async (_, _) =>
+        {
+            trayIcon.Visible = true;
+            await ProcessQueue();
+        };
+        Resize += (_, _) =>
+        {
+            if (WindowState == FormWindowState.Minimized)
+                Hide();
+            else
+                restoreState = WindowState;
+        };
         FormClosing += (_, e) =>
         {
-            if (busy)
+            if (e.CloseReason == CloseReason.UserClosing && !exitRequested)
             {
                 e.Cancel = true;
-                status.Text = "Wait for the current import or scan to finish before closing.";
-                return;
+                Hide();
             }
+        };
+        Disposed += (_, _) =>
+        {
             timer.Dispose();
             preview.Image?.Dispose();
+            trayIcon.Dispose();
+            trayMenu.Dispose();
+            windowIcon.Dispose();
         };
         status.Text = $"Watching {settings.Incoming}";
         Reload();
         ShowBatch();
         timer.Start();
+    }
+
+    private void RestoreFromTray()
+    {
+        if (exitRequested)
+            return;
+        Show();
+        WindowState = restoreState;
+        Activate();
+    }
+
+    private void RequestExit()
+    {
+        exitRequested = true;
+        timer.Stop();
+        if (busy)
+        {
+            status.Text = "ScanBridge will exit after the current import or scan finishes.";
+            return;
+        }
+        Close();
     }
 
     private void OpenSettings()
@@ -178,7 +226,11 @@ internal sealed class ReviewWindow : Form
             timer.Interval = settings.PollSeconds * 1000;
             status.Text = $"Watching {settings.Incoming}";
         }
-        finally { timer.Start(); }
+        finally
+        {
+            if (!exitRequested && !IsDisposed)
+                timer.Start();
+        }
     }
 
     private Control CreateHeader()
@@ -274,7 +326,7 @@ internal sealed class ReviewWindow : Form
 
     private async void Import()
     {
-        if (busy)
+        if (busy || exitRequested)
             return;
         using var dialog = new OpenFileDialog { Filter = "PDF documents|*.pdf", Multiselect = true };
         if (dialog.ShowDialog(this) != DialogResult.OK)
@@ -284,7 +336,7 @@ internal sealed class ReviewWindow : Form
 
     private async Task ProcessQueue(string[]? manual = null)
     {
-        if (busy)
+        if (busy || exitRequested)
             return;
         busy = true;
         var scanLayout = (Layout)layout.SelectedIndex;
@@ -340,7 +392,12 @@ internal sealed class ReviewWindow : Form
         {
             status.Text = error.Message;
         }
-        finally { busy = false; }
+        finally
+        {
+            busy = false;
+            if (exitRequested && !IsDisposed)
+                Close();
+        }
     }
 
     private string[] IncomingFiles()
