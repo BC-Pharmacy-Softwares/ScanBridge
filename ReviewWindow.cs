@@ -30,11 +30,15 @@ internal sealed class ReviewWindow : Form
     private readonly TextBox details = new() { Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical };
     private readonly ComboBox layout = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 140 };
     private readonly Dictionary<string, (long Size, DateTime Modified)> seen = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, (long Size, DateTime Modified)> imported = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ((long Size, DateTime Modified) Signature, string Hash)> imported =
+        new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string> incomingHashes = new(StringComparer.Ordinal);
+    private int incomingFileCount;
     private readonly List<Button> actions = [];
     private readonly Button submitButton;
     private readonly Button confirmFilingButton;
     private bool busy;
+    private bool refreshRequested;
     private bool exitRequested;
     private FormWindowState restoreState = FormWindowState.Normal;
     private long previewRevision;
@@ -98,6 +102,7 @@ internal sealed class ReviewWindow : Form
         {
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(settings.Incoming) { UseShellExecute = true });
         })));
+        toolbar.Controls.Add(Button("Refresh", async () => await RefreshQueue()));
         toolbar.Controls.Add(ReviewButton("Retry failed scan", Retry));
         toolbar.Controls.Add(Button("Audit log…", () => Run(() =>
         {
@@ -220,7 +225,7 @@ internal sealed class ReviewWindow : Form
 
     private Control CreateBatchQueue()
     {
-        queueFilter.Items.AddRange(["All batches", "Needs attention"]);
+        queueFilter.Items.AddRange(["All batches", "Needs attention", "In Incoming"]);
         queueFilter.SelectedIndex = 0;
         queueFilter.SelectedIndexChanged += (_, _) => Reload();
         var filters = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false };
@@ -264,12 +269,15 @@ internal sealed class ReviewWindow : Form
             {
                 seen.Clear();
                 imported.Clear();
+                incomingHashes.Clear();
+                incomingFileCount = 0;
             }
             settings = dialog.Settings;
             UpdateFilingMode();
             layout.SelectedIndex = (int)settings.Layout;
             timer.Interval = settings.PollSeconds * 1000;
             status.Text = $"Watching {settings.Incoming}";
+            Reload();
             ShowBatch();
         }
         finally
@@ -377,7 +385,20 @@ internal sealed class ReviewWindow : Form
         await ProcessQueue(dialog.FileNames);
     }
 
-    private async Task ProcessQueue(string[]? manual = null)
+    private async Task RefreshQueue()
+    {
+        if (exitRequested)
+            return;
+        if (busy)
+        {
+            refreshRequested = true;
+            status.Text = "Refresh will run after the current operation finishes.";
+            return;
+        }
+        await ProcessQueue(refresh: true);
+    }
+
+    private async Task ProcessQueue(string[]? manual = null, bool refresh = false)
     {
         if (busy || exitRequested)
             return;
@@ -386,24 +407,26 @@ internal sealed class ReviewWindow : Form
         var failures = new List<string>();
         try
         {
-            var changed = await Task.Run(() =>
+            var result = await Task.Run(() =>
             {
                 var paths = manual ?? IncomingFiles();
                 foreach (var path in paths)
                 {
                     try
                     {
-                        store.Import(path);
+                        var hash = store.Import(path);
                         if (manual is null)
-                            imported[path] = seen[path];
+                            imported[path] = (seen[path], hash);
                     }
                     catch (IOException error) when (manual is null &&
                         (error.HResult & 0xffff) is 32 or 33) { }
                     catch (Exception error) { failures.Add($"{Path.GetFileName(path)}: {error.Message}"); }
                 }
 
+                var all = store.Batches();
                 var processed = false;
-                foreach (var batch in store.Batches().Where(batch => batch.State == "Queued").Reverse())
+                var readBatches = all.Where(batch => batch.Review is not null).ToDictionary(batch => batch.Hash, batch => batch.Id);
+                foreach (var batch in all.Where(batch => batch.State == "Queued").Reverse())
                 {
                     Review review;
                     try { review = PdfScanner.Scan(store.Original(batch.Hash), scanLayout, settings.OmitBlankBacks); }
@@ -419,17 +442,50 @@ internal sealed class ReviewWindow : Form
                     if (blankBacks > 0)
                         action += $"; omitted {blankBacks} blank duplex backs";
                     store.Save(batch, "Needs review", review, action);
+                    readBatches[batch.Hash] = batch.Id;
                     processed = true;
                 }
 
-                return paths.Length > 0 || processed;
+                var removed = 0;
+                if (manual is null)
+                {
+                    foreach (var (path, source) in imported.ToArray())
+                    {
+                        if (!seen.TryGetValue(path, out var signature) || signature != source.Signature ||
+                            !readBatches.TryGetValue(source.Hash, out var batchId))
+                            continue;
+                        try
+                        {
+                            var cleared = store.TryRemoveProcessedSource(path, source.Hash);
+                            imported.Remove(path);
+                            seen.Remove(path);
+                            if (cleared)
+                            {
+                                removed++;
+                                store.RecordEvent(batchId, "Removed the source from Incoming after verifying the archived copy");
+                            }
+                        }
+                        catch (Exception error) { failures.Add($"{Path.GetFileName(path)}: {error.Message}"); }
+                    }
+                }
+
+                var present = imported.Where(entry => seen.GetValueOrDefault(entry.Key) == entry.Value.Signature)
+                    .Select(entry => entry.Value.Hash).ToHashSet(StringComparer.Ordinal);
+                return (Changed: paths.Length > 0 || processed || removed > 0, Count: seen.Count, Present: present, Removed: removed);
             });
-            if (changed)
+            var incomingChanged = incomingFileCount != result.Count || !incomingHashes.SetEquals(result.Present);
+            incomingFileCount = result.Count;
+            incomingHashes = result.Present;
+            if (result.Changed || incomingChanged || refresh)
                 Reload();
+            if (refresh || result.Removed > 0)
+                ShowBatchAudit(Selected?.Id);
             if (failures.Count > 0)
                 status.Text = string.Join("  •  ", failures);
-            else if (changed && manual is not null)
+            else if (result.Changed && manual is not null)
                 status.Text = "Import complete. Select a batch to review its results.";
+            else if (refresh || result.Removed > 0)
+                status.Text = $"Incoming: {incomingFileCount} PDF(s). Cleared after scanning: {result.Removed}.";
         }
         catch (Exception error)
         {
@@ -437,9 +493,21 @@ internal sealed class ReviewWindow : Form
         }
         finally
         {
-            busy = false;
-            if (exitRequested && !IsDisposed)
-                Close();
+            FinishWork();
+        }
+    }
+
+    private void FinishWork()
+    {
+        busy = false;
+        if (IsDisposed)
+            return;
+        if (exitRequested)
+            Close();
+        else if (refreshRequested)
+        {
+            refreshRequested = false;
+            BeginInvoke(new Action(async () => await RefreshQueue()));
         }
     }
 
@@ -460,7 +528,7 @@ internal sealed class ReviewWindow : Form
                 continue;
             var signature = (file.Length, file.LastWriteTimeUtc);
             if (seen.TryGetValue(path, out var previous) && previous == signature &&
-                (!imported.TryGetValue(path, out var copied) || copied != signature))
+                (!imported.TryGetValue(path, out var copied) || copied.Signature != signature))
                 ready.Add(path);
             seen[path] = signature;
         }
@@ -473,8 +541,11 @@ internal sealed class ReviewWindow : Form
         var all = store.Batches();
         var attention = all.Where(batch => batch.AttentionReason is not null).ToList();
         var filterAttention = queueFilter.SelectedIndex == 1;
-        var visible = filterAttention ? attention : all;
-        queueCount.Text = filterAttention ? $"{attention.Count} of {all.Count}" : $"{attention.Count} need attention";
+        var filterIncoming = queueFilter.SelectedIndex == 2;
+        var visible = filterAttention ? attention : filterIncoming
+            ? all.Where(batch => incomingHashes.Contains(batch.Hash)).ToList() : all;
+        queueCount.Text = filterAttention ? $"{attention.Count} of {all.Count}" :
+            filterIncoming ? $"{incomingFileCount} PDF(s) in folder" : $"{attention.Count} need attention";
         if (batches.Items.Cast<BatchChoice>().Select(item => (item.Batch.Id, item.Batch.Revision, item.ShowAttention))
             .SequenceEqual(visible.Select(batch => (batch.Id, batch.Revision, filterAttention))))
             return;
@@ -550,14 +621,9 @@ internal sealed class ReviewWindow : Form
         }
         finally
         {
-            busy = false;
-            if (!IsDisposed)
-            {
-                if (exitRequested)
-                    Close();
-                else
-                    Reload(batch.Id);
-            }
+            if (!IsDisposed && !exitRequested)
+                Reload(batch.Id);
+            FinishWork();
         }
     }
 

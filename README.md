@@ -14,6 +14,8 @@ Open **Audit log** on the main toolbar to see events across all batches. Search 
 
 In **Batch queue**, select **Needs attention** to see failed scans, batches awaiting review, and submissions that still need WinRx confirmation. The list shows the reason beside the batch number. Switch to **All batches** to see completed work.
 
+Use **Refresh** to check Incoming immediately. After ScanBridge reads a PDF from its watched **Batch scan input folder**, it verifies the archived original and removes the matching source file from Incoming. Failed scans or files still being written stay in the folder. **In Incoming** shows the remaining file count and any matching batches. Archived originals and their audit history remain available in **All batches**. PDFs selected through **Import PDFs** stay at their original location unless that location is also the watched folder.
+
 Closing or minimizing the main window sends ScanBridge to the Windows notification area and keeps automatic intake running. Double-click its icon or choose **Open ScanBridge** from the icon menu to reopen it. Choose **Exit ScanBridge** to stop after any active import or scan finishes.
 
 1. Open **Settings** to choose the **Batch scan input folder** for scanner output, the **Manual review folder** for PDFs exported for staff handling, and **PDF Storage** for the WinRx PDF root (for example `D:\WinRX\pdf`). Filed PDFs are in `BatchScan\YYYY-MM` beneath that root. Select **Import PDFs**, or use **Open Incoming folder** and copy a batch PDF there. Automatic intake runs while the app is open. Use a unique filename per incoming batch. Choose **Open PDF Storage** to view the month folders.

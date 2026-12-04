@@ -1,7 +1,9 @@
 using System.Security.Cryptography;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
+using Microsoft.Win32.SafeHandles;
 
 namespace ScanBridge;
 
@@ -262,7 +264,7 @@ internal sealed class QueueStore
         finally { File.Delete(temporary); }
     }
 
-    public void Import(string path)
+    public string Import(string path)
     {
         // Allow other readers, but refuse access while a scanner still has the file open for writing.
         using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -289,7 +291,48 @@ internal sealed class QueueStore
         if (insert.ExecuteScalar() is long id)
             Record(db, transaction, id, "Archived original and queued batch");
         transaction.Commit();
+        return hash;
     }
+
+    public bool TryRemoveProcessedSource(string path, string hash)
+    {
+        using var archived = File.OpenRead(Original(hash));
+        if (Convert.ToHexString(SHA256.HashData(archived)) != hash)
+            throw new IOException("Archived copy failed verification. The Incoming file was kept.");
+
+        // Verify and mark the same open file for deletion, so a replacement at
+        // this path cannot be removed by a stale result from an earlier scan.
+        const uint readAndDelete = 0x80010000;
+        const uint openExisting = 3;
+        const int fileDispositionInfo = 4;
+        using var handle = CreateFile(path, readAndDelete, 0, IntPtr.Zero, openExisting, 0, IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            var error = Marshal.GetLastPInvokeError();
+            if (error is 2 or 3)
+                return false;
+            throw new IOException("Could not open the Incoming file for removal.", new System.ComponentModel.Win32Exception(error));
+        }
+
+        using var source = new FileStream(handle, FileAccess.Read);
+        if (Convert.ToHexString(SHA256.HashData(source)) != hash)
+            return false;
+
+        byte deleteFile = 1;
+        if (!SetFileInformationByHandle(handle, fileDispositionInfo, ref deleteFile, sizeof(byte)))
+            throw new IOException("Could not remove the processed Incoming file.",
+                new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError()));
+        return true;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFile(string name, uint access, uint shareMode, IntPtr security,
+        uint creationDisposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle file, int fileInformationClass,
+        ref byte information, uint bufferSize);
 
     public List<Batch> Batches()
     {
