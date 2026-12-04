@@ -101,11 +101,10 @@ internal sealed class ReviewWindow : Form
         })));
         toolbar.Controls.Add(Button("Open PDF Storage", () => Run(() =>
         {
-            if (string.IsNullOrWhiteSpace(settings.PdfStorage))
-                throw new InvalidOperationException("Set PDF Storage to the BatchScan folder in Settings.");
-            if (!Directory.Exists(settings.PdfStorage))
-                throw new DirectoryNotFoundException("The configured PDF Storage folder is unavailable.");
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(settings.PdfStorage) { UseShellExecute = true });
+            var batchScan = settings.GetBatchScanStorage();
+            if (!Directory.Exists(batchScan))
+                throw new DirectoryNotFoundException($"The filed PDF folder is unavailable: {batchScan}");
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(batchScan) { UseShellExecute = true });
         })));
         toolbar.Controls.Add(Button("Settings…", () => Run(OpenSettings)));
 

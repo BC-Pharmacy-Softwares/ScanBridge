@@ -29,6 +29,20 @@ internal sealed record ScanSettings(string Incoming, string ReviewFolder, string
                 throw new InvalidOperationException("Set PDF Storage to a folder separate from batch scan input and manual review.");
     }
 
+    public string GetBatchScanStorage()
+    {
+        if (string.IsNullOrWhiteSpace(PdfStorage))
+            throw new InvalidOperationException("Set PDF Storage to the WinRx PDF root in Settings.");
+        return Path.Combine(NormalizeStorageRoot(PdfStorage), "BatchScan");
+    }
+
+    internal static string NormalizeStorageRoot(string path)
+    {
+        var folder = Path.TrimEndingDirectorySeparator(path);
+        return string.Equals(Path.GetFileName(folder), "BatchScan", StringComparison.OrdinalIgnoreCase)
+            ? Path.GetDirectoryName(folder)! : folder;
+    }
+
     private static bool ContainsFolder(string parent, string child)
     {
         var relative = Path.GetRelativePath(parent, child);
@@ -48,10 +62,7 @@ internal sealed record ScanSettings(string Incoming, string ReviewFolder, string
             var root = legacy.ValueKind == JsonValueKind.String ? legacy.GetString() : null;
             if (!string.IsNullOrWhiteSpace(root) && Path.IsPathFullyQualified(root))
             {
-                var folder = Path.TrimEndingDirectorySeparator(root);
-                var storage = string.Equals(Path.GetFileName(folder), "BatchScan", StringComparison.OrdinalIgnoreCase)
-                    ? folder : Path.Combine(folder, "BatchScan");
-                return settings with { PdfStorage = storage };
+                return settings with { PdfStorage = NormalizeStorageRoot(root) };
             }
         }
         return settings;
@@ -122,7 +133,7 @@ internal sealed class SettingsWindow : Form
                 field.Visible = showAdvanced;
             advanced.Text = showAdvanced ? "Hide advanced settings" : "Show advanced settings";
         };
-        var note = new Label { Text = @"PDF Storage is the BatchScan folder containing the YYYY-MM folders.",
+        var note = new Label { Text = @"PDF Storage is the WinRx PDF root, for example D:\WinRX\pdf. Filed scans are under BatchScan\YYYY-MM.",
             AutoSize = true, Margin = new Padding(3, 9, 3, 9) };
         panel.Controls.Add(note, 0, 9);
         panel.SetColumnSpan(note, 3);
@@ -141,7 +152,8 @@ internal sealed class SettingsWindow : Form
             {
                 var inputPath = FullFolder(incoming.Text);
                 var reviewPath = FullFolder(review.Text);
-                var storagePath = string.IsNullOrWhiteSpace(pdfStorage.Text) ? "" : FullFolder(pdfStorage.Text);
+                var storagePath = string.IsNullOrWhiteSpace(pdfStorage.Text) ? "" :
+                    ScanSettings.NormalizeStorageRoot(FullFolder(pdfStorage.Text));
                 if (!Directory.Exists(inputPath))
                     throw new DirectoryNotFoundException("Choose an existing batch scan input folder.");
                 if (string.Equals(inputPath, reviewPath, StringComparison.OrdinalIgnoreCase))
