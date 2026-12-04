@@ -3,6 +3,7 @@ namespace ScanBridge;
 internal sealed class ReviewWindow : Form
 {
     private const string PharmAidWebsite = "https://www.pharmaid.ca/";
+    private static readonly string AppName = $"ScanBridge {typeof(ReviewWindow).Assembly.GetName().Version!.ToString(3)}";
     private static readonly Color Aubergine = Color.FromArgb(30, 22, 37);
     private static readonly Color RichPlum = Color.FromArgb(73, 35, 79);
     private static readonly Color OffWhite = Color.FromArgb(245, 240, 247);
@@ -63,7 +64,7 @@ internal sealed class ReviewWindow : Form
         settingsPath = Path.Combine(dataDirectory, "scan-settings.json");
         settings = ScanSettings.Load(settingsPath, store.Incoming);
         timer.Interval = settings.PollSeconds * 1000;
-        Text = "ScanBridge — Filing Preview";
+        Text = $"{AppName} — Filing Preview";
         Font = new Font("Segoe UI", 10);
         Size = new Size(1250, 820);
         MinimumSize = new Size(1000, 670);
@@ -140,7 +141,7 @@ internal sealed class ReviewWindow : Form
         var trayMenu = new ContextMenuStrip();
         trayMenu.Items.Add("Open ScanBridge", null, (_, _) => RestoreFromTray());
         trayMenu.Items.Add("Exit ScanBridge", null, (_, _) => RequestExit());
-        var trayIcon = new NotifyIcon { Icon = windowIcon, Text = "ScanBridge", ContextMenuStrip = trayMenu };
+        var trayIcon = new NotifyIcon { Icon = windowIcon, Text = AppName, ContextMenuStrip = trayMenu };
         trayIcon.MouseDoubleClick += (_, e) =>
         {
             if (e.Button == MouseButtons.Left)
