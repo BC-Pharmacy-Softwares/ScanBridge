@@ -24,6 +24,8 @@ internal sealed class ReviewWindow : Form
     private readonly Dictionary<string, (long Size, DateTime Modified)> seen = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (long Size, DateTime Modified)> imported = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<Button> actions = [];
+    private readonly Button submitButton;
+    private readonly Button confirmFilingButton;
     private bool busy;
     private bool exitRequested;
     private FormWindowState restoreState = FormWindowState.Normal;
@@ -108,6 +110,10 @@ internal sealed class ReviewWindow : Form
         reviewActions.Controls.Add(ReviewButton("Mark reviewed", MarkReviewed));
         reviewActions.Controls.Add(ReviewButton("Export proposed PDF", ExportDocument));
         reviewActions.Controls.Add(ReviewButton("Check Rx in WinRx", async () => await CheckPrescriptions()));
+        submitButton = Button("Send to WinRxBatchScan…", async () => await SubmitBatch());
+        confirmFilingButton = Button("Confirm WinRx filing…", () => Run(ConfirmWinRxFiling));
+        reviewActions.Controls.Add(submitButton);
+        reviewActions.Controls.Add(confirmFilingButton);
 
         var right = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
         right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -226,6 +232,7 @@ internal sealed class ReviewWindow : Form
             layout.SelectedIndex = (int)settings.Layout;
             timer.Interval = settings.PollSeconds * 1000;
             status.Text = $"Watching {settings.Incoming}";
+            ShowBatch();
         }
         finally
         {
@@ -450,10 +457,71 @@ internal sealed class ReviewWindow : Form
             ? "No automatic grouping issues. Confirm the pages and proposed links."
             : string.Join(Environment.NewLine, review.Issues));
         actions[0].Enabled = batch?.State == "Scan failed";
-        foreach (var button in actions.Skip(1))
+        var editable = batch?.State is "Needs review" or "Reviewed";
+        foreach (var button in actions.Skip(1).Take(5))
+            button.Enabled = editable && review is not null;
+        foreach (var button in actions.Skip(6))
             button.Enabled = review is not null;
+        submitButton.Enabled = editable && review is not null && !string.IsNullOrWhiteSpace(settings.BatchScanIncoming);
+        confirmFilingButton.Enabled = batch?.State is QueueStore.HandoffPending or QueueStore.HandoffSubmitted;
         if (review is null)
             ClearPreview();
+    }
+
+    private async Task SubmitBatch()
+    {
+        if (busy || exitRequested || Selected is not { } batch)
+            return;
+        busy = true;
+        try
+        {
+            if (!QueueStore.IsFreshScanName(batch.Name))
+                throw new InvalidOperationException("Choose the fresh scanner PDF. This filename matches a WinRxBatchScan output.");
+            if (batch.Review?.Documents.Any(document => document.ProposedLabels.Length > 0) != true)
+                throw new InvalidOperationException("Choose a batch with at least one readable barcode.");
+            var folder = settings.ValidateBatchScanIncoming();
+            if (MessageBox.Show(this,
+                $"Send the original scanner PDF to this live WinRxBatchScan folder?\n\n{folder}\n\n" +
+                "Confirm the barcodes and the scan mode in WinRxBatchScan before sending. WinRxBatchScan will process the original pages using its own settings.",
+                "Send to WinRxBatchScan", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+                return;
+
+            if (exitRequested)
+                return;
+            status.Text = "Submitting PDF to WinRxBatchScan…";
+            var currentSettings = settings;
+            var name = await Task.Run(() => store.SubmitToBatchScan(batch, currentSettings));
+            if (!IsDisposed)
+                status.Text = $"Submitted {name}. Check WinRxBatchScan and open the resulting attachment in WinRx.";
+        }
+        catch (Exception error)
+        {
+            if (!IsDisposed)
+                status.Text = error.Message;
+        }
+        finally
+        {
+            busy = false;
+            if (!IsDisposed)
+            {
+                if (exitRequested)
+                    Close();
+                else
+                    Reload(batch.Id);
+            }
+        }
+    }
+
+    private void ConfirmWinRxFiling()
+    {
+        if (Selected is not { State: QueueStore.HandoffPending or QueueStore.HandoffSubmitted } batch)
+            return;
+        if (MessageBox.Show(this,
+            "Mark this batch as filed only after every expected attachment opens in WinRx under its intended patient or prescription.",
+            "Confirm WinRx filing", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+            return;
+        Save(batch, batch.Review!, "Staff confirmed the attachments open in WinRx", QueueStore.HandoffConfirmed);
+        status.Text = "WinRx filing confirmed by staff.";
     }
 
     private void ClearPreview()

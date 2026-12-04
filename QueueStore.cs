@@ -144,6 +144,9 @@ internal sealed record AuditEntry(string Time, string Action);
 
 internal sealed class QueueStore
 {
+    public const string HandoffPending = "Submission needs verification";
+    public const string HandoffSubmitted = "Submitted to WinRxBatchScan";
+    public const string HandoffConfirmed = "Filing confirmed by staff";
     private readonly string originals;
     private readonly string connectionString;
     public string Incoming { get; }
@@ -202,6 +205,47 @@ internal sealed class QueueStore
     }
 
     public string Original(string hash) => Path.Combine(originals, hash + ".pdf");
+
+    public static bool IsFreshScanName(string name) =>
+        !System.Text.RegularExpressions.Regex.IsMatch(name, @"^\d{7,}_.+_P\d{3,}\.pdf$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    public string SubmitToBatchScan(Batch batch, ScanSettings settings)
+    {
+        if (batch.State is not ("Needs review" or "Reviewed") || batch.Review is null)
+            throw new InvalidOperationException("Only a scanned batch that has never been submitted can be sent.");
+        if (!IsFreshScanName(batch.Name))
+            throw new InvalidOperationException("This filename matches a WinRxBatchScan output. Submit the fresh scanner PDF to avoid filing it twice.");
+        if (History(batch.Id).Any(entry => entry.Action.Contains(" • Corrected labels on page ", StringComparison.Ordinal) ||
+            entry.Action.Contains(" • Excluded page ", StringComparison.Ordinal) ||
+            entry.Action.Contains(" • Restored page ", StringComparison.Ordinal) ||
+            entry.Action.EndsWith(" • Saved manual page grouping", StringComparison.Ordinal) ||
+            entry.Action.Contains(" • Edited proposed links for pages ", StringComparison.Ordinal)))
+            throw new InvalidOperationException("This batch has manual corrections. Use the exported PDF for manual filing or import the corrected scanner PDF with the correct printed barcodes.");
+
+        var folder = settings.ValidateBatchScanIncoming();
+        var name = $"ScanBridge_{batch.Hash[..24]}.pdf";
+        var destination = Path.Combine(folder, name);
+        var temporary = Path.Combine(folder, $".{name}.{Guid.NewGuid():N}.partial");
+        try
+        {
+            using (var input = File.OpenRead(Original(batch.Hash)))
+            using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                input.CopyTo(output);
+                output.Flush(flushToDisk: true);
+            }
+
+            // Persist the submission intent before exposing a PDF to the watcher.
+            // If this process stops during the move, staff must verify the vendor log.
+            Save(batch, HandoffPending, batch.Review, $"Prepared live handoff for {name}");
+            File.Move(temporary, destination);
+            Save(batch with { Revision = batch.Revision + 1 }, HandoffSubmitted, batch.Review,
+                $"Submitted {name} to WinRxBatchScan");
+            return name;
+        }
+        finally { File.Delete(temporary); }
+    }
 
     public void Import(string path)
     {

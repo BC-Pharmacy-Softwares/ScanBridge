@@ -15,7 +15,13 @@ Closing or minimizing the main window sends ScanBridge to the Windows notificati
 3. Review the pages, correct labels, regroup or exclude pages, and enter each proposed link as a location code and prescription number. Enter multiple links on separate lines for pages shared by prescriptions.
 4. Use **Export proposed PDF** to copy the selected document's original pages to the review folder. Several proposed links can refer to the same document. Mark the batch reviewed after confirming the proposed links. The queue, archived copies, review decisions, and audit history stay under `%LOCALAPPDATA%\ScanBridge`.
 
-This build uses the desktop session for intake. The WinRx PDF folder setting is reserved for live filing. Attachment registration, read-back verification, Windows service deployment, and a live scanner pilot remain implementation milestones.
+This build uses the desktop session for intake. WinRxBatchScan handles live attachment registration for submitted batches. ScanBridge can record staff verification in WinRx. Direct SQL attachment registration, automated read-back verification, Windows service deployment, and a live scanner pilot remain implementation milestones.
+
+### Send a batch to live WinRx processing
+
+1. In **Settings**, set **WinRxBatchScan Incoming** to the input folder watched by your running copy of WinRxBatchScan. Keep the ScanBridge intake and review folders separate. In WinRxBatchScan, choose the mode that matches the scanner and confirm that existing attachments are handled as intended, such as by using its Append setting.
+2. Import a fresh scanner PDF and review the proposed barcodes. Choose **Send to WinRxBatchScan** to submit the original PDF. If staff edited barcodes, exclusions, grouping, or links in ScanBridge, use the reviewed export for manual filing or send a fresh source PDF with the intended barcodes.
+3. In WinRxBatchScan, check the processing log for the submitted filename shown in ScanBridge. Open every expected attachment in **Patient → Documents** or **View Written Rx**, as applicable. Use **Confirm WinRx filing** to record that check in ScanBridge. If a submission is interrupted, check the vendor log before sending the PDF by any other route.
 
 ### Connect to a WinRx SQL Server
 
