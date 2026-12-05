@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>WinRxBatchScan</AssemblyName>
+    <GenerateAssemblyInfo>False</GenerateAssemblyInfo>
+    <OutputType>WinExe</OutputType>
+    <UseWindowsForms>True</UseWindowsForms>
+    <TargetFramework>net472</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup>
+    <LangVersion>14.0</LangVersion>
+    <AllowUnsafeBlocks>True</AllowUnsafeBlocks>
+    <CheckForOverflowUnderflow>False</CheckForOverflowUnderflow>
+  </PropertyGroup>
+  <PropertyGroup>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <RootNamespace />
+  </PropertyGroup>
+  <ItemGroup>
+    <None Remove="WinRxBatchScan.segoeui.ttf" />
+    <None Remove="WinRxBatchScan.exe.licenses" />
+    <EmbeddedResource Include="WinRxBatchScan.segoeui.ttf" LogicalName="WinRxBatchScan.segoeui.ttf" />
+    <EmbeddedResource Include="WinRxBatchScan.exe.licenses" LogicalName="WinRxBatchScan.exe.licenses" />
+    <ApplicationConfig Remove="WinRxBatchScan.exe.config" />
+    <ApplicationConfig Include="WinRxBatchScan.exe.config" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="Microsoft.VisualBasic">
+      <HintPath>../../../../../../opt/homebrew/Cellar/dotnet/11.0.100/libexec/shared/Microsoft.NETCore.App/11.0.0/Microsoft.VisualBasic.dll</HintPath>
+    </Reference>
+    <Reference Include="System.Xml">
+      <HintPath>../../../../../../opt/homebrew/Cellar/dotnet/11.0.100/libexec/shared/Microsoft.NETCore.App/11.0.0/System.Xml.dll</HintPath>
+    </Reference>
+    <Reference Include="LogicNP.CryptoLicensing">
+      <HintPath>../../../../../../tmp/scanbridge-dec/payload/LogicNP.CryptoLicensing.dll</HintPath>
+    </Reference>
+    <Reference Include="System.Data">
+      <HintPath>../../../../../../opt/homebrew/Cellar/dotnet/11.0.100/libexec/shared/Microsoft.NETCore.App/11.0.0/System.Data.dll</HintPath>
+    </Reference>
+    <Reference Include="Vintasoft.Barcode">
+      <HintPath>../../../../../../tmp/scanbridge-dec/payload/Vintasoft.Barcode.dll</HintPath>
+    </Reference>
+    <Reference Include="Vintasoft.Imaging">
+      <HintPath>../../../../../../tmp/scanbridge-dec/payload/Vintasoft.Imaging.dll</HintPath>
+    </Reference>
+    <Reference Include="Vintasoft.Imaging.Pdf">
+      <HintPath>../../../../../../tmp/scanbridge-dec/payload/Vintasoft.Imaging.Pdf.dll</HintPath>
+    </Reference>
+    <Reference Include="Syncfusion.Pdf.Base">
+      <HintPath>../../../../../../tmp/scanbridge-dec/payload/Syncfusion.Pdf.Base.dll</HintPath>
+    </Reference>
+    <Reference Include="Syncfusion.PdfViewer.Windows">
+      <HintPath>../../../../../../tmp/scanbridge-dec/payload/Syncfusion.PdfViewer.Windows.dll</HintPath>
+    </Reference>
+    <Reference Include="Syncfusion.Licensing">
+      <HintPath>../../../../../../tmp/scanbridge-dec/payload/Syncfusion.Licensing.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>
