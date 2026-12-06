@@ -67,6 +67,8 @@ internal sealed record Document(int[] Pages, string[] ProposedLabels, string Des
 }
 internal sealed record Review(Page[] Pages, Document[] Documents, string[] Issues, FilingIntent? Filing = null)
 {
+    public const string UnpairedDuplexPage = "The duplex batch has an unpaired final page.";
+
     public static Review Group(Page[] pages, Layout layout)
     {
         var documents = new List<Document>();
@@ -153,7 +155,7 @@ internal sealed record Review(Page[] Pages, Document[] Documents, string[] Issue
         }
 
         if (layout is Layout.Duplex && pages.Length % 2 != 0)
-            issues.Add("The duplex batch has an unpaired final page.");
+            issues.Add(UnpairedDuplexPage);
         if (layout is Layout.FirstAndLast && group.Count > 0)
             issues.Add("The final group lacks a closing label. Confirm its page boundaries.");
         if (layout is Layout.Manual && active.Length > 0)

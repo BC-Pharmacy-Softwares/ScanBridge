@@ -609,7 +609,8 @@ internal sealed class ReviewWindow : Form
             var folder = settings.ValidateBatchScanIncoming();
             if (MessageBox.Show(this,
                 $"Send the original scanner PDF to this live WinRxBatchScan folder?\n\n{folder}\n\n" +
-                "Confirm the barcodes and the scan mode in WinRxBatchScan before sending. WinRxBatchScan will process the original pages using its own settings.",
+                "WinRxBatchScan processes the original pages using its own scan mode and duplicate setting. " +
+                "Use Append to retain existing attachments. An odd-page PDF sent in duplex mode goes to OddPagesDuplexBatchFiles.",
                 "Send to WinRxBatchScan", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
                 return;
 
@@ -874,7 +875,10 @@ internal sealed class ReviewWindow : Form
     {
         if (Selected is not { Review: { } review, State: "Needs review" } batch)
             return;
+        if (review.Issues.Contains(Review.UnpairedDuplexPage))
+            throw new InvalidOperationException("The duplex batch has an unpaired final page. Rescan the complete batch or use Regroup pages to confirm which pages belong in each document.");
         if (review.Issues.Any(issue => issue.Contains("matching first/last label pair", StringComparison.Ordinal) ||
+            issue.Contains("lack matching boundary labels", StringComparison.Ordinal) ||
             issue.Contains("final group lacks a closing label", StringComparison.Ordinal)))
             throw new InvalidOperationException("Review the first/last page boundaries and save the corrected page grouping before marking the batch reviewed.");
         var docs = review.Documents.Select(document => document.IsPatientDocumentOnly || document.Destinations.Length > 0
