@@ -21,4 +21,7 @@
     <EmbeddedResource Include="Assets/pharmaid-logo-dark.png" LogicalName="ScanBridge.PharmAidLogo" />
     <EmbeddedResource Include="Assets/pharmaid.ico" LogicalName="ScanBridge.PharmAidIcon" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Remove="analysis/**" />
+  </ItemGroup>
 </Project>
