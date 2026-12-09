@@ -139,7 +139,7 @@ internal sealed class ReviewWindow : Form
         reviewActions.Controls.Add(ReviewButton("Export proposed PDF", ExportDocument));
         reviewActions.Controls.Add(ReviewButton("Check Rx in WinRx", async () => await CheckPrescriptions()));
         submitButton = Button("Send to WinRxBatchScan…", async () => await SubmitBatch());
-        directFilingButton = Button("File reviewed batch in WinRx…", async () => await FileDirect());
+        directFilingButton = Button("File in WinRx", async () => await FileDirect());
         confirmFilingButton = Button("Confirm WinRx filing…", () => Run(ConfirmWinRxFiling));
         reviewActions.Controls.Add(submitButton);
         reviewActions.Controls.Add(directFilingButton);
@@ -586,7 +586,7 @@ internal sealed class ReviewWindow : Form
         submitButton.Enabled = editable && review is not null && settings.BatchScanFilingEnabled;
         submitButton.Visible = settings.BatchScanFilingEnabled;
         directFilingButton.Visible = settings.DirectWinRxFiling;
-        directFilingButton.Enabled = settings.DirectWinRxFiling && batch?.State is "Reviewed" or QueueStore.DirectPending;
+        directFilingButton.Enabled = settings.DirectWinRxFiling && batch?.State is "Needs review" or "Reviewed" or QueueStore.DirectPending;
         confirmFilingButton.Enabled = batch?.State is QueueStore.HandoffPending or QueueStore.HandoffSubmitted or QueueStore.DirectFiled;
         if (review is null)
             ClearPreview();
@@ -653,13 +653,32 @@ internal sealed class ReviewWindow : Form
     private async Task FileDirect()
     {
         if (busy || exitRequested || !settings.DirectWinRxFiling ||
-            Selected is not { State: "Reviewed" or QueueStore.DirectPending, Review: { } review } batch)
+            Selected is not { State: "Needs review" or "Reviewed" or QueueStore.DirectPending, Review: { } review } batch)
             return;
 
         busy = true;
         Batch? pending = null;
         try
         {
+            if (batch.State == "Needs review")
+            {
+                if (review.Issues.Contains(Review.UnpairedDuplexPage) ||
+                    review.Issues.Any(issue => issue.Contains("matching first/last label pair", StringComparison.Ordinal) ||
+                        issue.Contains("lack matching boundary labels", StringComparison.Ordinal) ||
+                        issue.Contains("final group lacks a closing label", StringComparison.Ordinal)))
+                    throw new InvalidOperationException("Review and correct the page grouping before filing.");
+                var docs = review.Documents.Select(document => document.IsPatientDocumentOnly || document.Destinations.Length > 0
+                    ? document : document with { Destinations = string.Join(Environment.NewLine, document.SuggestedRxDestinations()) }).ToArray();
+                var missing = docs.FirstOrDefault(document => !document.IsPatientDocumentOnly && document.Destinations.Length == 0);
+                if (missing is not null)
+                    throw new InvalidOperationException($"Pages {string.Join(", ", missing.Pages)} have no readable barcode. Use Edit proposed links to enter the Rx number manually.");
+                if (review.Documents.Any(document => document.PatientLinks.Select(link => link.Phn).Distinct().Skip(1).Any()))
+                    throw new InvalidOperationException("A proposed document has multiple patient PHNs. Use Edit proposed links to correct before filing.");
+                review = UpdateReview(review, review.Pages, docs);
+                store.Save(batch, "Reviewed", review, "Confirmed proposed links");
+                batch = batch with { State = "Reviewed", Review = review, Revision = batch.Revision + 1 };
+            }
+
             var profile = WinRxSqlSettings.Load(Path.Combine(dataDirectory, "winrx-sql.dat"))
                 ?? throw new InvalidOperationException("Save a working WinRx SQL connection in Settings first.");
             if (string.IsNullOrWhiteSpace(settings.PdfStorage))
@@ -706,8 +725,10 @@ internal sealed class ReviewWindow : Form
             await Task.Run(() => DirectWinRxFiling.FileAsync(store, batch, intent, documents, profile, timeout.Token));
             store.Save(pending, QueueStore.DirectFiled, review,
                 $"Read back {documents.Sum(document => document.Links.Length)} WinRx attachment link(s) and their PDFs");
+            var filed = pending with { State = QueueStore.DirectFiled, Revision = pending.Revision + 1 };
+            store.Save(filed, QueueStore.HandoffConfirmed, review, "WinRx filing confirmed");
             if (!IsDisposed)
-                status.Text = "WinRx links and PDFs verified. Open the documents in WinRx for the final check.";
+                status.Text = "Filed and confirmed in WinRx.";
         }
         catch (Exception error)
         {
@@ -1016,6 +1037,8 @@ internal sealed class ReviewWindow : Form
             await DirectWinRxFiling.FileAsync(store, pending, intent, documents, profile, timeout.Token);
             store.Save(pending, QueueStore.DirectFiled, reviewWithIntent,
                 $"Auto-filed {documents.Sum(d => d.Links.Length)} WinRx attachment(s)");
+            var filed = pending with { State = QueueStore.DirectFiled, Revision = pending.Revision + 1 };
+            store.Save(filed, QueueStore.HandoffConfirmed, reviewWithIntent, "WinRx filing confirmed");
         }
         catch (Exception error)
         {
