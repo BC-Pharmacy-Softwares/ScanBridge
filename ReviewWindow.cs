@@ -407,10 +407,11 @@ internal sealed class ReviewWindow : Form
             return;
         busy = true;
         var scanLayout = (Layout)layout.SelectedIndex;
+        var currentSettings = settings;
         var failures = new List<string>();
         try
         {
-            var result = await Task.Run(() =>
+            var result = await Task.Run(async () =>
             {
                 var paths = manual ?? IncomingFiles();
                 foreach (var path in paths)
@@ -432,7 +433,7 @@ internal sealed class ReviewWindow : Form
                 foreach (var batch in all.Where(batch => batch.State == "Queued").Reverse())
                 {
                     Review review;
-                    try { review = PdfScanner.Scan(store.Original(batch.Hash), scanLayout, settings.OmitBlankBacks); }
+                    try { review = PdfScanner.Scan(store.Original(batch.Hash), scanLayout, currentSettings.OmitBlankBacks); }
                     catch (Exception error)
                     {
                         store.Save(batch, "Scan failed", null, $"Scan failed: {error.Message}", error.Message);
@@ -447,6 +448,8 @@ internal sealed class ReviewWindow : Form
                     store.Save(batch, "Needs review", review, action);
                     readBatches[batch.Hash] = batch.Id;
                     processed = true;
+                    if (currentSettings.DirectWinRxFiling)
+                        await TryAutoFileAsync(store, batch with { State = "Needs review", Review = review, Revision = batch.Revision + 1 }, currentSettings, dataDirectory);
                 }
 
                 var removed = 0;
@@ -961,6 +964,64 @@ internal sealed class ReviewWindow : Form
                     ? $"WinRx lookup failed (SQL error {sql.Number}). Check the connection and read permissions for dbo.RX."
                     : "WinRx lookup could not complete. Check the saved connection settings.";
             }
+        }
+    }
+
+    private static Review? TryBuildAutoReview(Review review)
+    {
+        if (review.Issues.Length > 0)
+            return null;
+        var docs = new Document[review.Documents.Length];
+        for (var i = 0; i < review.Documents.Length; i++)
+        {
+            var document = review.Documents[i];
+            if (document.PatientLinks.Select(link => link.Phn).Distinct().Skip(1).Any())
+                return null;
+            if (!document.IsPatientDocumentOnly && document.Destinations.Length == 0)
+            {
+                var suggested = document.SuggestedRxDestinations();
+                if (suggested.Length == 0)
+                    return null;
+                document = document with { Destinations = string.Join(Environment.NewLine, suggested) };
+            }
+            docs[i] = document;
+        }
+        return review with { Documents = docs };
+    }
+
+    private static async Task TryAutoFileAsync(QueueStore store, Batch batch, ScanSettings settings, string dataDirectory)
+    {
+        var autoReview = TryBuildAutoReview(batch.Review!);
+        if (autoReview is null)
+            return;
+        var profile = WinRxSqlSettings.Load(Path.Combine(dataDirectory, "winrx-sql.dat"));
+        if (profile is null || string.IsNullOrWhiteSpace(settings.PdfStorage))
+            return;
+        var root = ScanSettings.NormalizeStorageRoot(Path.GetFullPath(settings.PdfStorage));
+        if (!Directory.Exists(root))
+            return;
+        var intent = new FilingIntent(root, profile.Server.Trim(), profile.Database.Trim(),
+            DateTime.Now.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture));
+        FilingDocument[] documents;
+        try { documents = DirectWinRxFiling.Plan(batch, autoReview, intent); }
+        catch { return; }
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        Batch? pending = null;
+        try
+        {
+            await DirectWinRxFiling.PreflightAsync(profile, documents, timeout.Token);
+            var reviewWithIntent = autoReview with { Filing = intent };
+            store.Save(batch, QueueStore.DirectPending, reviewWithIntent, "Auto-filing started");
+            pending = batch with { State = QueueStore.DirectPending, Review = reviewWithIntent, Revision = batch.Revision + 1 };
+            await DirectWinRxFiling.FileAsync(store, pending, intent, documents, profile, timeout.Token);
+            store.Save(pending, QueueStore.DirectFiled, reviewWithIntent,
+                $"Auto-filed {documents.Sum(d => d.Links.Length)} WinRx attachment(s)");
+        }
+        catch (Exception error)
+        {
+            if (pending is not null)
+                try { store.Save(pending, QueueStore.DirectPending, pending.Review!, "Auto-filing needs verification", error.Message); }
+                catch { }
         }
     }
 
