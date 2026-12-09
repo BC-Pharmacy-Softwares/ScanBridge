@@ -675,8 +675,7 @@ internal sealed class ReviewWindow : Form
         {
             if (batch.State == "Needs review")
             {
-                if (review.Issues.Contains(Review.UnpairedDuplexPage) ||
-                    review.Issues.Any(issue => issue.Contains("matching first/last label pair", StringComparison.Ordinal) ||
+                if (review.Issues.Any(issue => issue.Contains("matching first/last label pair", StringComparison.Ordinal) ||
                         issue.Contains("lack matching boundary labels", StringComparison.Ordinal) ||
                         issue.Contains("final group lacks a closing label", StringComparison.Ordinal)))
                     throw new InvalidOperationException("Review and correct the page grouping before filing.");
@@ -931,8 +930,6 @@ internal sealed class ReviewWindow : Form
     {
         if (Selected is not { Review: { } review, State: "Needs review" } batch)
             return;
-        if (review.Issues.Contains(Review.UnpairedDuplexPage))
-            throw new InvalidOperationException("The duplex batch has an unpaired final page. Rescan the complete batch or use Regroup pages to confirm which pages belong in each document.");
         if (review.Issues.Any(issue => issue.Contains("matching first/last label pair", StringComparison.Ordinal) ||
             issue.Contains("lack matching boundary labels", StringComparison.Ordinal) ||
             issue.Contains("final group lacks a closing label", StringComparison.Ordinal)))
@@ -1022,7 +1019,9 @@ internal sealed class ReviewWindow : Form
 
     private static Review? TryBuildAutoReview(Review review)
     {
-        if (review.Issues.Length > 0)
+        // Allow the unpaired-final-page warning through — it fires when a duplex scanner
+        // produces a single-sided PDF; the barcode still identifies the document clearly.
+        if (review.Issues.Any(i => i != Review.UnpairedDuplexPage))
             return null;
         var docs = new Document[review.Documents.Length];
         for (var i = 0; i < review.Documents.Length; i++)
