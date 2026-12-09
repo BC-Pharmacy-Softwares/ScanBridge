@@ -187,6 +187,7 @@ internal sealed class QueueStore
     public const string HandoffConfirmed = "Filing confirmed by staff";
     public const string DirectPending = "Direct filing needs verification";
     public const string DirectFiled = "Direct filing read back";
+    public const string Archived = "Archived";
     private readonly string originals;
     private readonly string prepared;
     private readonly string connectionString;

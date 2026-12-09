@@ -38,6 +38,7 @@ internal sealed class ReviewWindow : Form
     private readonly Button submitButton;
     private readonly Button directFilingButton;
     private readonly Button confirmFilingButton;
+    private readonly Button archiveButton;
     private readonly Button deleteButton;
     private bool busy;
     private bool refreshRequested;
@@ -106,6 +107,8 @@ internal sealed class ReviewWindow : Form
         })));
         toolbar.Controls.Add(Button("Refresh", async () => await RefreshQueue()));
         toolbar.Controls.Add(ReviewButton("Retry failed scan", Retry));
+        archiveButton = Button("Archive batch", ArchiveBatch);
+        toolbar.Controls.Add(archiveButton);
         deleteButton = Button("Delete batch", DeleteBatch);
         toolbar.Controls.Add(deleteButton);
         toolbar.Controls.Add(Button("Audit log…", () => Run(() =>
@@ -231,7 +234,7 @@ internal sealed class ReviewWindow : Form
 
     private Control CreateBatchQueue()
     {
-        queueFilter.Items.AddRange(["All batches", "Needs attention", "In Incoming"]);
+        queueFilter.Items.AddRange(["All batches", "Needs attention", "In Incoming", "Archived"]);
         queueFilter.SelectedIndex = 0;
         queueFilter.SelectedIndexChanged += (_, _) => Reload();
         var filters = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false };
@@ -551,10 +554,14 @@ internal sealed class ReviewWindow : Form
         var attention = all.Where(batch => batch.AttentionReason is not null).ToList();
         var filterAttention = queueFilter.SelectedIndex == 1;
         var filterIncoming = queueFilter.SelectedIndex == 2;
+        var filterArchived = queueFilter.SelectedIndex == 3;
         var visible = filterAttention ? attention : filterIncoming
-            ? all.Where(batch => incomingHashes.Contains(batch.Hash)).ToList() : all;
+            ? all.Where(batch => incomingHashes.Contains(batch.Hash)).ToList()
+            : filterArchived ? all.Where(batch => batch.State == QueueStore.Archived).ToList()
+            : all.Where(batch => batch.State != QueueStore.Archived).ToList();
         queueCount.Text = filterAttention ? $"{attention.Count} of {all.Count}" :
-            filterIncoming ? $"{incomingFileCount} PDF(s) in folder" : $"{attention.Count} need attention";
+            filterIncoming ? $"{incomingFileCount} PDF(s) in folder" :
+            filterArchived ? $"{visible.Count} archived" : $"{attention.Count} need attention";
         if (batches.Items.Cast<BatchChoice>().Select(item => (item.Batch.Id, item.Batch.Revision, item.ShowAttention))
             .SequenceEqual(visible.Select(batch => (batch.Id, batch.Revision, filterAttention))))
             return;
@@ -591,7 +598,9 @@ internal sealed class ReviewWindow : Form
         directFilingButton.Visible = settings.DirectWinRxFiling;
         directFilingButton.Enabled = settings.DirectWinRxFiling && batch?.State is "Needs review" or "Reviewed" or QueueStore.DirectPending;
         confirmFilingButton.Enabled = batch?.State is QueueStore.HandoffPending or QueueStore.HandoffSubmitted or QueueStore.DirectFiled;
-        deleteButton.Enabled = batch is not null && !busy;
+        var canManage = batch is not null && !busy;
+        archiveButton.Enabled = canManage && batch!.State != QueueStore.Archived;
+        deleteButton.Enabled = canManage;
         if (review is null)
             ClearPreview();
     }
@@ -788,6 +797,14 @@ internal sealed class ReviewWindow : Form
             return;
         store.Save(batch, "Queued", null, "Queued a scan retry");
         Reload(batch.Id);
+    }
+
+    private void ArchiveBatch()
+    {
+        if (Selected is not { } batch || batch.State == QueueStore.Archived)
+            return;
+        store.Save(batch, QueueStore.Archived, batch.Review, "Archived by staff");
+        Reload(null);
     }
 
     private void DeleteBatch()
