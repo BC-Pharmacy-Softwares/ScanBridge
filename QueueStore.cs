@@ -405,6 +405,15 @@ internal sealed class QueueStore
         transaction.Commit();
     }
 
+    public void DeleteBatch(Batch batch)
+    {
+        using var db = Open();
+        using var transaction = db.BeginTransaction();
+        Execute(db, transaction, "DELETE FROM audit WHERE batch = $id", ("$id", batch.Id));
+        Execute(db, transaction, "DELETE FROM batches WHERE id = $id", ("$id", batch.Id));
+        transaction.Commit();
+    }
+
     public void RecordEvent(long batchId, string action)
     {
         using var db = Open();

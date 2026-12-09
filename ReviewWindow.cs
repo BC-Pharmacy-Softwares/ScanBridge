@@ -38,6 +38,7 @@ internal sealed class ReviewWindow : Form
     private readonly Button submitButton;
     private readonly Button directFilingButton;
     private readonly Button confirmFilingButton;
+    private readonly Button deleteButton;
     private bool busy;
     private bool refreshRequested;
     private bool exitRequested;
@@ -105,6 +106,8 @@ internal sealed class ReviewWindow : Form
         })));
         toolbar.Controls.Add(Button("Refresh", async () => await RefreshQueue()));
         toolbar.Controls.Add(ReviewButton("Retry failed scan", Retry));
+        deleteButton = Button("Delete batch", DeleteBatch);
+        toolbar.Controls.Add(deleteButton);
         toolbar.Controls.Add(Button("Audit log…", () => Run(() =>
         {
             using var window = new AuditWindow(store);
@@ -588,6 +591,7 @@ internal sealed class ReviewWindow : Form
         directFilingButton.Visible = settings.DirectWinRxFiling;
         directFilingButton.Enabled = settings.DirectWinRxFiling && batch?.State is "Needs review" or "Reviewed" or QueueStore.DirectPending;
         confirmFilingButton.Enabled = batch?.State is QueueStore.HandoffPending or QueueStore.HandoffSubmitted or QueueStore.DirectFiled;
+        deleteButton.Enabled = batch is not null && !busy;
         if (review is null)
             ClearPreview();
     }
@@ -784,6 +788,17 @@ internal sealed class ReviewWindow : Form
             return;
         store.Save(batch, "Queued", null, "Queued a scan retry");
         Reload(batch.Id);
+    }
+
+    private void DeleteBatch()
+    {
+        if (Selected is not { } batch)
+            return;
+        if (MessageBox.Show(this, $"Remove \"{batch.Name}\" from the queue?\n\nThis only removes it from ScanBridge. The original PDF is not deleted.",
+            "Delete batch", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+            return;
+        store.DeleteBatch(batch);
+        Reload(null);
     }
 
     private void Save(Batch batch, Review review, string action, string state = "Needs review")
