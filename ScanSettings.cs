@@ -103,33 +103,87 @@ internal sealed class SettingsWindow : Form
         ShowInTaskbar = false;
 
         var panel = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(18, 12, 18, 0),
-            ColumnCount = 3, RowCount = 17 };
+            ColumnCount = 3, RowCount = 20 };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 183));
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         for (var row = 0; row < panel.RowCount; row++)
             panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
+        // ── Scan folders ──────────────────────────────────────────────────
         AddHeading("Scan folders", 0);
-        var incoming = FolderField("Batch scan input folder", settings.Incoming, 1);
-        AddHelp("Your scanner drops new PDFs here. ScanBridge watches this folder.", 2);
-        var review = FolderField("Manual review folder", settings.ReviewFolder, 3);
-        AddHelp("ScanBridge saves PDFs here when you click Export proposed PDF.", 4);
-        var pdfStorage = FolderField("PDF Storage", settings.PdfStorage ?? "", 5);
-        AddHelp(@"Optional archive location, for example D:\WinRX\pdf. Open PDF Storage takes you to its BatchScan month folders.", 6);
+        var incoming = FolderField("Scanner input folder", settings.Incoming, 1);
+        AddHelp("Your scanner drops new PDFs here. ScanBridge watches this folder automatically.", 2);
 
-        AddHeading("WinRx filing", 7);
+        // ── WinRx filing ──────────────────────────────────────────────────
+        AddHeading("WinRx filing", 3);
         var filing = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
-        filing.Items.AddRange(["Review and export only", "Send through WinRxBatchScan", "File directly in WinRx"]);
-        filing.SelectedIndex = settings.DirectWinRxFiling ? 2 : settings.BatchScanFilingEnabled ? 1 : 0;
-        AddField("Filing method", filing, 8);
-        var filingHelp = AddHelp("", 9);
-        var batchScan = FolderField("WinRxBatchScan input", settings.BatchScanIncoming ?? "", 10);
-        var batchScanHelp = AddHelp("Use the Batch Scan Input Folder shown in WinRxBatchScan. Keep that app running to process submissions.", 11);
-        var filingFields = Enumerable.Range(0, 3).Select(column => panel.GetControlFromPosition(column, 10)!).ToArray();
+        filing.Items.AddRange(["File directly in WinRx  ✓ Recommended", "File via WinRxBatchScan", "Review barcodes only  (no filing)"]);
+        var filingIndex = settings.DirectWinRxFiling ? 0 : settings.BatchScanFilingEnabled ? 1 : 2;
+        filing.SelectedIndex = filingIndex;
+        AddField("How to file", filing, 4);
+        var filingHelp = AddHelp("", 5);
+
+        // PDF Storage — required for direct filing
+        var pdfStorage = FolderField("WinRx PDF folder", settings.PdfStorage ?? "", 6);
+        var pdfStorageHelp = AddHelp(@"Your WinRx PDF root, for example D:\WinRX\pdf. Filed PDFs are saved here automatically.", 7);
+
+        // SQL connection — required for direct filing
+        var sql = new Button { Text = "WinRx SQL connection…", AutoSize = true };
+        sql.Click += (_, _) =>
+        {
+            using var dialog = new WinRxConnectionWindow(dataDirectory);
+            dialog.ShowDialog(this);
+        };
+        var checkFiling = new Button { Text = "Test connection…", AutoSize = true };
+        checkFiling.Click += async (_, _) =>
+        {
+            checkFiling.Enabled = false;
+            try
+            {
+                var profile = WinRxSqlSettings.Load(Path.Combine(dataDirectory, "winrx-sql.dat"))
+                    ?? throw new InvalidOperationException("Set up the WinRx SQL connection first.");
+                var root = string.IsNullOrWhiteSpace(pdfStorage.Text) ? null :
+                    ScanSettings.NormalizeStorageRoot(FullFolder(pdfStorage.Text));
+                var storage = root is null ? "WinRx PDF folder: not set." :
+                    Directory.Exists(root) ? $@"WinRx PDF folder: reachable ({root})." :
+                    $"WinRx PDF folder: folder not found ({root}).";
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                var results = await DirectWinRxFiling.CheckSetupAsync(profile, timeout.Token);
+                if (!IsDisposed)
+                    MessageBox.Show(this, string.Join(Environment.NewLine + Environment.NewLine, results.Prepend(storage)),
+                        "Connection test");
+            }
+            catch (Exception error)
+            {
+                if (!IsDisposed)
+                    MessageBox.Show(this, error.Message, "Connection test");
+            }
+            finally { if (!IsDisposed) checkFiling.Enabled = true; }
+        };
+        var connectionActions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
+        connectionActions.Controls.AddRange([sql, checkFiling]);
+        AddField("WinRx connection", connectionActions, 8);
+        var connectionHelp = AddHelp("Enter your WinRx SQL Server name and database, then click Test connection to verify.", 9);
+
+        // WinRxBatchScan input — only for batchscan method
+        var batchScan = FolderField("WinRxBatchScan folder", settings.BatchScanIncoming ?? "", 10);
+        var batchScanHelp = AddHelp("The Incoming folder shown in WinRxBatchScan. Keep WinRxBatchScan running to process submitted files.", 11);
+
+        var directFields = new Control[] {
+            panel.GetControlFromPosition(0, 6)!, panel.GetControlFromPosition(1, 6)!, panel.GetControlFromPosition(2, 6)!,
+            pdfStorageHelp,
+            panel.GetControlFromPosition(0, 8)!, connectionActions,
+            connectionHelp
+        };
+        var batchFields = new Control[] {
+            panel.GetControlFromPosition(0, 10)!, panel.GetControlFromPosition(1, 10)!, panel.GetControlFromPosition(2, 10)!,
+            batchScanHelp
+        };
         filing.SelectedIndexChanged += (_, _) => UpdateFilingFields();
         UpdateFilingFields();
 
+        // ── Scan options ──────────────────────────────────────────────────
         AddHeading("Scan options", 12);
         var mode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
         mode.Items.AddRange(["Simplex", "Duplex", "First / last labels", "Manual"]);
@@ -139,41 +193,12 @@ internal sealed class SettingsWindow : Form
         AddField("Check for PDFs (seconds)", seconds, 14);
         var blank = new CheckBox { Text = "Omit blank duplex backs from proposed PDFs", Checked = settings.OmitBlankBacks, AutoSize = true };
         panel.Controls.Add(blank, 1, 15);
-        var sql = new Button { Text = "WinRx SQL connection…", AutoSize = true };
-        sql.Click += (_, _) =>
-        {
-            using var dialog = new WinRxConnectionWindow(dataDirectory);
-            dialog.ShowDialog(this);
-        };
-        var checkFiling = new Button { Text = "Check direct filing…", AutoSize = true };
-        checkFiling.Click += async (_, _) =>
-        {
-            checkFiling.Enabled = false;
-            try
-            {
-                var profile = WinRxSqlSettings.Load(Path.Combine(dataDirectory, "winrx-sql.dat"))
-                    ?? throw new InvalidOperationException("Save a WinRx SQL connection first.");
-                var root = string.IsNullOrWhiteSpace(pdfStorage.Text) ? null :
-                    ScanSettings.NormalizeStorageRoot(FullFolder(pdfStorage.Text));
-                var storage = root is null ? "PDF Storage: choose the WinRx PDF root." :
-                    Directory.Exists(root) ? $@"PDF Storage: reachable. Filed PDFs go under {root}\BatchScan\YYYY-MM." :
-                    $"PDF Storage: folder unavailable ({root}).";
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                var results = await DirectWinRxFiling.CheckSetupAsync(profile, timeout.Token);
-                if (!IsDisposed)
-                    MessageBox.Show(this, string.Join(Environment.NewLine + Environment.NewLine, results.Prepend(storage)),
-                        "Direct filing check");
-            }
-            catch (Exception error)
-            {
-                if (!IsDisposed)
-                    MessageBox.Show(this, error.Message, "Direct filing check");
-            }
-            finally { if (!IsDisposed) checkFiling.Enabled = true; }
-        };
-        var connectionActions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
-        connectionActions.Controls.AddRange([sql, checkFiling]);
-        AddField("WinRx connection", connectionActions, 16);
+
+        // ── Advanced ──────────────────────────────────────────────────────
+        AddHeading("Advanced", 16);
+        var review = FolderField("Manual review folder", settings.ReviewFolder, 17);
+        AddHelp("ScanBridge saves PDFs here when you click Export proposed PDF.", 18);
+
         var body = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
         body.Controls.Add(panel);
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true,
@@ -194,19 +219,20 @@ internal sealed class SettingsWindow : Form
                 var storagePath = string.IsNullOrWhiteSpace(pdfStorage.Text) ? "" :
                     ScanSettings.NormalizeStorageRoot(FullFolder(pdfStorage.Text));
                 if (!Directory.Exists(inputPath))
-                    throw new DirectoryNotFoundException("Choose an existing batch scan input folder.");
+                    throw new DirectoryNotFoundException("Choose an existing scanner input folder.");
                 if (string.Equals(inputPath, reviewPath, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Choose a manual review folder outside the input folder.");
+                    throw new InvalidOperationException("Choose a manual review folder outside the scanner input folder.");
+                var directFiling = filing.SelectedIndex == 0;
                 var sendToWinRx = filing.SelectedIndex == 1;
                 var destination = sendToWinRx && !string.IsNullOrWhiteSpace(batchScan.Text)
                     ? FullFolder(batchScan.Text) : settings.BatchScanIncoming;
                 if (sendToWinRx && string.IsNullOrWhiteSpace(batchScan.Text))
-                    throw new InvalidOperationException("Choose the input folder watched by WinRxBatchScan.");
+                    throw new InvalidOperationException("Choose the WinRxBatchScan folder.");
                 var updated = new ScanSettings(inputPath, reviewPath, storagePath, (Layout)mode.SelectedIndex,
-                    (int)seconds.Value, blank.Checked, destination, sendToWinRx, filing.SelectedIndex == 2);
+                    (int)seconds.Value, blank.Checked, destination, sendToWinRx, directFiling);
                 updated.ValidatePdfStorageSeparation();
-                if (updated.DirectWinRxFiling && string.IsNullOrEmpty(storagePath))
-                    throw new InvalidOperationException("Set PDF Storage to the WinRx PDF root before selecting direct filing.");
+                if (directFiling && string.IsNullOrEmpty(storagePath))
+                    throw new InvalidOperationException("Set the WinRx PDF folder before saving. This is the PDF root folder in your WinRx installation, for example D:\\WinRX\\pdf.");
                 if (sendToWinRx)
                     updated.ValidateBatchScanIncoming(requireAvailable: false);
                 updated.Save(settingsPath);
@@ -218,15 +244,17 @@ internal sealed class SettingsWindow : Form
 
         void UpdateFilingFields()
         {
-            var enabled = filing.SelectedIndex == 1;
-            foreach (var field in filingFields)
-                field.Visible = enabled;
-            batchScanHelp.Visible = enabled;
+            var isDirect = filing.SelectedIndex == 0;
+            var isBatch = filing.SelectedIndex == 1;
+            foreach (var field in directFields)
+                field.Visible = isDirect;
+            foreach (var field in batchFields)
+                field.Visible = isBatch;
             filingHelp.Text = filing.SelectedIndex switch
             {
-                2 => "Review the links, then choose File reviewed batch in WinRx. Uses PDF Storage and the saved WinRx SQL connection.",
-                1 => "Choose Send to WinRxBatchScan on a batch when it is ready for filing.",
-                _ => "ScanBridge reads barcodes and exports PDFs for review. Filing is off."
+                0 => "Batches with readable barcodes file into WinRx automatically. Click 'File in WinRx' for any other batch. Set up the WinRx PDF folder and SQL connection below.",
+                1 => "ScanBridge sends PDFs to WinRxBatchScan for filing. Set the WinRxBatchScan folder below and keep that app running.",
+                _ => "ScanBridge reads barcodes for staff review. No PDFs are filed into WinRx."
             };
         }
 
